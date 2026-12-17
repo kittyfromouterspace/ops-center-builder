@@ -1,0 +1,271 @@
+defmodule BuildAgent.Profiles.Package do
+  @moduledoc """
+  Packaging per non-Elixir stack (B-4732): assemble a staging `app/`
+  tree and tar it with a single top-level directory, matching the
+  contract `stage_release_tarball/2` + Fusebox image assembly expect
+  (strip one component into `/opt/app`).
+
+  Layout rules per stack:
+
+    * laravel — full tree minus `.git`, `node_modules`, `tests`,
+      `.env*` (never shipped; runtime env comes from bindings),
+      log files, and compiled config caches in `bootstrap/cache/*.php`
+      (config must regenerate in-guest against the per-server env).
+      Absolute symlinks into the tree are relativised (Common).
+    * php_plain — full tree minus `.git`, tests, `.env*`, and `env.php`
+      (constants-style DB config is regenerated in-guest from the env
+      by the operator's prestart; a shipped copy would carry build-host
+      credentials/defaults over the bundle's).
+    * nextjs — the standalone output assembled: `.next/standalone`
+      contents at the root, `.next/static` copied in, `public/` copied
+      in, plus the queue worker bundled to `dist/queue-worker.js` when
+      `queue-worker.ts` exists at the repo root.
+    * flask — source tree plus dependencies: `.venv` (uv path,
+      shebangs rewritten to the guest path) or `_deps` (pip --target
+      path). `__pycache__` never ships.
+    * static — `public/` when present, else the tree root.
+    * custom — whole tree minus `.git` (operator's contract).
+  """
+
+  alias BuildAgent.Profiles.{Common, Verify}
+
+  @spec create(map()) :: {:ok, map()} | {:error, term()}
+  def create(build) do
+    dir = Common.project_dir(build)
+    staging = Common.staging_app_dir(build)
+    File.rm_rf!(Path.dirname(staging))
+    File.mkdir_p!(staging)
+
+    with :ok <- assemble(build, dir, staging),
+         :ok <- write_packages_file(build, dir, staging),
+         :ok <- assert_no_env_files(staging) do
+      case Common.tarball!(build, staging) do
+        :ok -> {:ok, build}
+        {:error, _} = error -> error
+      end
+    end
+  end
+
+  @spec assemble(map(), Path.t(), Path.t()) :: :ok | {:error, term()}
+  def assemble(build, dir, staging) do
+    case Common.stack_of(build) do
+      :laravel -> laravel_tree(dir, staging)
+      :php_plain -> plain_php_tree(dir, staging)
+      :nextjs -> nextjs_tree(build, dir, staging)
+      :flask -> flask_tree(dir, staging)
+      :static -> Common.copy_tree!(Verify.static_source_dir(dir), staging, exclude_dirs: [".git"])
+      _ -> Common.copy_tree!(dir, staging, exclude_dirs: [".git", "node_modules"])
+    end
+  end
+
+  defp laravel_tree(dir, staging) do
+    Common.copy_tree!(dir, staging,
+      exclude_dirs: [".git", "node_modules", "tests"],
+      exclude_paths: [".env", "storage/logs"],
+      exclude_regexes: [
+        ~r/(^|\/)\.env(\.(?!example$).+)?$/,
+        ~r/^bootstrap\/cache\/[^\/]+\.php$/,
+        ~r/\.log$/
+      ]
+    )
+
+    # bootstrap/cache + storage/framework dirs must exist writable in guest.
+    for d <- [
+          "bootstrap/cache",
+          "storage/framework/cache",
+          "storage/framework/sessions",
+          "storage/framework/views",
+          "storage/logs",
+          "storage/app"
+        ] do
+      File.mkdir_p!(Path.join(staging, d))
+    end
+
+    :ok
+  end
+
+  defp plain_php_tree(dir, staging) do
+    Common.copy_tree!(dir, staging,
+      exclude_dirs: [".git", "tests", "test"],
+      exclude_regexes: [~r/(^|\/)\.env(\.(?!example$).+)?$/, ~r/(^|\/)env\.php$/]
+    )
+  end
+
+  defp nextjs_tree(build, dir, staging) do
+    standalone = Path.join(dir, ".next/standalone")
+
+    with :ok <- require_dir(standalone, :missing_next_standalone),
+         :ok <- Common.copy_tree!(standalone, staging, exclude_dirs: [".git"]),
+         :ok <- copy_static_assets(dir, staging),
+         :ok <- copy_public(dir, staging) do
+      bundle_queue_worker(build, dir, staging)
+    end
+  end
+
+  defp copy_static_assets(dir, staging) do
+    src = Path.join(dir, ".next/static")
+    dst = Path.join(staging, ".next/static")
+
+    if File.dir?(src) do
+      Common.copy_tree!(src, dst, exclude_dirs: [".git"])
+      :ok
+    else
+      :ok
+    end
+  end
+
+  defp copy_public(dir, staging) do
+    src = Path.join(dir, "public")
+
+    if File.dir?(src) do
+      Common.copy_tree!(src, Path.join(staging, "public"), exclude_dirs: [".git"])
+      :ok
+    else
+      :ok
+    end
+  end
+
+  defp bundle_queue_worker(build, dir, staging) do
+    worker = Path.join(dir, "queue-worker.ts")
+
+    if File.exists?(worker) do
+      out_dir = Path.join(staging, "dist")
+      File.mkdir_p!(out_dir)
+      out = Path.join(out_dir, "queue-worker.js")
+
+      case Common.run_cmd(
+             "npx",
+             [
+               "-y",
+               "esbuild",
+               "queue-worker.ts",
+               "--bundle",
+               "--platform=node",
+               "--target=node20",
+               "--outfile=#{out}"
+             ],
+             dir,
+             build
+           ) do
+        :ok -> :ok
+        {:error, _} = error -> error
+      end
+    else
+      :ok
+    end
+  end
+
+  defp flask_tree(dir, staging) do
+    Common.copy_tree!(dir, staging,
+      exclude_dirs: [".git", "__pycache__", "tests", "test"],
+      exclude_regexes: [~r/(^|\/)\.env(\.(?!example$).+)?$/]
+    )
+
+    rewrite_venv_shebangs(dir, staging)
+    :ok
+  end
+
+  # uv-built venvs carry absolute shebangs to the BUILD path; the guest
+  # lives at /opt/app. Rewrite the build prefix to the guest prefix in
+  # .venv/bin scripts (text files only, small).
+  defp rewrite_venv_shebangs(src_dir, staging) do
+    src_venv = Path.join(src_dir, ".venv")
+    dst_bin = Path.join(staging, ".venv/bin")
+
+    if File.dir?(dst_bin) do
+      old_prefix = Path.join(src_dir, ".venv")
+      new_prefix = "/opt/app/.venv"
+
+      dst_bin
+      |> Path.join("*")
+      |> Path.wildcard()
+      |> Enum.each(fn file ->
+        if File.regular?(file) and not match?({:ok, _}, File.read_link(file)) do
+          case File.read(file) do
+            {:ok, content} ->
+              if String.contains?(content, <<0>>) == false do
+                File.write!(file, String.replace(content, old_prefix, new_prefix))
+              end
+
+            _ ->
+              :ok
+          end
+        end
+      end)
+    end
+
+    _ = src_venv
+    :ok
+  end
+
+  @doc """
+  Stack-default Alpine packages baked into the guest image via the
+  bundled `.fusebox-packages` manifest (Fusebox installs/verifies them
+  at assembly; the nightly prebake uses the same list from the
+  releases-dir copy). Project `packages` files are unioned on top.
+  """
+  @spec stack_packages(atom()) :: [String.t()]
+  def stack_packages(:laravel) do
+    ~w(php84 php84-fpm php84-mbstring php84-xml php84-zip php84-curl php84-intl
+       php84-gd php84-bcmath php84-mysqlnd php84-pdo_mysql php84-openssl nginx openssl)
+  end
+
+  def stack_packages(:php_plain) do
+    ~w(php84 php84-fpm php84-mysqlnd php84-pdo_mysql nginx openssl)
+  end
+
+  def stack_packages(:nextjs), do: ~w(nodejs openssl)
+  def stack_packages(:flask), do: ~w(python3)
+  def stack_packages(:static), do: ~w(python3)
+  def stack_packages(_stack), do: []
+
+  @doc false
+  def write_packages_file(build, dir, staging) do
+    defaults = stack_packages(Common.stack_of(build))
+
+    project_pkgs =
+      case File.read(Path.join(dir, "packages")) do
+        {:ok, content} ->
+          content
+          |> String.split("\n", trim: true)
+          |> Enum.map(&String.trim/1)
+          |> Enum.reject(&(&1 == "" or String.starts_with?(&1, "#")))
+
+        _ ->
+          []
+      end
+
+    packages = Enum.uniq(defaults ++ project_pkgs)
+
+    if packages != [] do
+      File.write!(Path.join(staging, ".fusebox-packages"), Enum.join(packages, "\n") <> "\n")
+    end
+
+    :ok
+  end
+
+  defp require_dir(dir, error) do
+    if File.dir?(dir), do: :ok, else: {:error, error}
+  end
+
+  # Defense in depth: builders exclude .env* (and env.php for
+  # php_plain), but a framework plugin or a nested example could
+  # reintroduce one. Fail the build, name the file.
+  defp assert_no_env_files(staging) do
+    offenders =
+      staging
+      |> Path.join("**/*")
+      |> Path.wildcard(match_dot: :dot)
+      |> Enum.filter(fn path ->
+        base = Path.basename(path)
+
+        (String.starts_with?(base, ".env") and base != ".env.example" and File.regular?(path)) or
+          (base == "env.php" and File.regular?(path))
+      end)
+
+    case offenders do
+      [] -> :ok
+      [first | _] -> {:error, {:env_file_in_artifact, Path.relative_to(first, staging)}}
+    end
+  end
+end

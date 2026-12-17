@@ -1,0 +1,22 @@
+## Disable automatic fully-connected mesh.
+## The build agent connects to individual Fusebox nodes as needed via
+## Node.connect/1 in ensure_connected/1. Without this flag, Erlang's
+## global module detects partial connectivity between the build agent
+## and the Fusebox cluster, then proactively disconnects nodes to
+## "prevent overlapping partitions" — killing in-flight RPC calls.
+-connect_all false
+
+## BEAM distribution port range
+-kernel inet_dist_listen_min 9200
+-kernel inet_dist_listen_max 9210
+
+## NOTE: Erlang `-heart` is enabled per-command from `rel/env.sh.eex`,
+## NOT baked in here. Unconditional `-heart` was the root cause of
+## the 2026-05-11 ops_center phantom-respawn outage: every release
+## invocation (including `bin/<release> eval`, which `bin/migrate`
+## execs) inherits the flag, and a transient BEAM's clean exit fires
+## HEART_COMMAND after a 5s grace, spawning a phantom daemon that
+## races the legitimate one and locks the system into an EPMD-name
+## respawn loop. env.sh.eex gates `-heart` to `daemon*`/`start*`
+## commands only. See manifest §5.1 #18 (refined 2026-05-11).
+

@@ -1,0 +1,12 @@
+# Quality allowlist
+#
+# Format: <category><TAB><path>
+#
+# Ratcheted debt by file (B-4751 best-gate adoption).
+
+# Internal pipeline step names (code-defined set) as telemetry atoms.
+no_unsafe_atoms	lib/build_agent/build_pipeline.ex
+# Trusted control-plane payloads: distribution cookie + node names.
+no_unsafe_atoms	lib/build_agent/host_daemon_client.ex
+# fusebox_node from the control-plane claim payload (bounded fleet hosts).
+no_unsafe_atoms	lib/build_agent/queue_poller.ex

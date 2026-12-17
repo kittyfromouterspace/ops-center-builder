@@ -1,0 +1,83 @@
+# System (Alpine apk) packages baked into the build_agent VM image.
+#
+# image-inject installs these into the rootfs at bake time (see
+# OpsCenter build_pipeline → Fusebox.Image.inject :packages_file). The
+# asdf toolchain (project-specific Erlang/Elixir/Node) lives on the
+# build cache sidecar; THIS file covers the system tools build_agent
+# needs to clone and compile projects so that a reconciler-managed
+# generic VM has the same capability as the static build-container.ext4
+# rootfs. Without these, a generic build_agent VM fails at `git fetch`
+# ("git could not be executed") — see 2026-06-03 incident.
+#
+# Mirrors infrastructure/roles/build_container (build-tools layer), the
+# authoritative definition of what the build VM needs.
+
+# Core build tools
+bash
+coreutils
+build-base
+curl
+wget
+git
+tar
+
+# Build sandbox (B-4839): untrusted build steps run under bubblewrap and drop
+# root with setpriv. Without them the agent refuses untrusted builds unless
+# BUILD_SANDBOX=off.
+bubblewrap
+setpriv
+
+# SSH (GitHub deploy keys + host communication)
+openssh-client
+openssh-client-default
+
+# Crypto/TLS (for NIF compilation)
+openssl
+openssl-dev
+
+# Alpine-native musl Erlang/Elixir/Node for bootstrapping
+# (asdf then takes over with project-specific versions from the sidecar)
+erlang
+erlang-dev
+elixir
+nodejs
+npm
+
+# Database client (migration testing)
+postgresql-client
+
+# Filesystem watching
+inotify-tools
+
+# Timezone data
+tzdata
+
+# Rust/Cargo (for Rustler NIFs) — apk musl fallback only (1.83 on Alpine 3.21).
+# The authoritative build_container Ansible rootfs installs rustup-pinned
+# rust >=1.85 via a layer `command` (needed for edition2024 crates); it lands on PATH ahead of apk. This apk-only image-inject path has no
+# command hook, so a reconciler-managed generic VM is limited to apk 1.83 here —
+# fine as a fallback (most NIFs are rustler_precompiled); revisit if a
+# reconciler VM ever needs to compile the delta NIF from source.
+rust
+cargo
+
+# BEAM runtime dependencies
+ncurses-libs
+libstdc++
+libgcc
+
+# C-NIF build deps (parity with roles/build_container build-tools). Without
+# these, compiling NIFs fails on the generic VM even though build-base is
+# present: linux-headers (and the sys/unistd.h shim the build pipeline writes)
+# for picosat_elixir et al.; the rest are needed by various deps' Makefiles.
+linux-headers
+zlib
+autoconf
+ncurses-dev
+dpkg-dev
+perl
+perl-utils
+pkgconf
+
+# sshd — the reconciler-managed VM needs an SSH server for fusebox exec
+openssh-server
