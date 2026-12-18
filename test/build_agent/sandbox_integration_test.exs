@@ -114,7 +114,14 @@ defmodule BuildAgent.SandboxIntegrationTest do
   # namespace with root mapped and subordinate ids (`unshare --map-auto`).
   # Skipped where newuidmap/subuid are not set up.
   test "as root: drops to the build uid without capabilities", %{dirs: dirs, spec: spec} do
-    probe = System.cmd("unshare", ~w(--map-root-user --map-auto true), stderr_to_stdout: true)
+    # The probe must chown into the build uid: some runners (GitHub Actions)
+    # allow --map-auto but their subordinate range does not cover 10001.
+    probe =
+      System.cmd(
+        "unshare",
+        ["--map-root-user", "--map-auto", "chown", "10001:10001", dirs["home"]],
+        stderr_to_stdout: true
+      )
 
     if match?({_, 0}, probe) and spec.setpriv do
       spec = %{spec | privileged?: true}
