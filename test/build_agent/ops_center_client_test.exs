@@ -238,6 +238,45 @@ defmodule BuildAgent.OpsCenterClientTest do
       assert length(:ets.lookup(:build_agent_ops_center_base, :refreshing)) <= 1
     end
 
+    test "skips discovered addresses that do not answer" do
+      {:ok, dead} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      {:ok, dead_port} = :inet.port(dead)
+      :gen_tcp.close(dead)
+
+      {:ok, live} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      {:ok, live_port} = :inet.port(live)
+
+      # 401 on purpose: any HTTP answer proves the path.
+      start_supervised!(
+        {Task,
+         fn ->
+           {:ok, socket} = :gen_tcp.accept(live)
+           {:ok, request} = :gen_tcp.recv(socket, 0)
+           refute String.downcase(request) =~ "authorization"
+
+           :gen_tcp.send(
+             socket,
+             "HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+           )
+
+           :gen_tcp.close(socket)
+         end}
+      )
+
+      dead_url = "http://127.0.0.1:#{dead_port}"
+      live_url = "http://127.0.0.1:#{live_port}"
+
+      assert BuildAgent.OpsCenterClient.first_reachable([dead_url]) == nil
+      assert BuildAgent.OpsCenterClient.first_reachable([dead_url, live_url]) == live_url
+    end
+
+    test "gives up on an address that accepts but never answers" do
+      {:ok, silent} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      {:ok, port} = :inet.port(silent)
+
+      assert BuildAgent.OpsCenterClient.first_reachable(["http://127.0.0.1:#{port}"]) == nil
+    end
+
     test "a cached discovery is used verbatim" do
       Application.put_env(:build_agent, :ops_center_direct_discovery, true)
 

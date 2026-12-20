@@ -464,6 +464,7 @@ defmodule BuildAgent.OpsCenterClient do
   @discovery_cache :build_agent_ops_center_base
   @discovery_ttl_ms 60_000
   @discovery_rpc_timeout_ms 5_000
+  @discovery_probe_timeout_ms 2_000
 
   # Never blocks a request. `HostDaemonClient.relay_rpc/5` reconnects with
   # `Process.sleep(1_000)` retries until its deadline, and base_url/0 is on
@@ -516,17 +517,40 @@ defmodule BuildAgent.OpsCenterClient do
            [""],
            @discovery_rpc_timeout_ms
          ) do
-      {:ok, [url | _]} when is_binary(url) ->
-        Logger.debug("OpsCenterClient: using mesh-internal ops_center #{url} (B-1314)")
-        url
-
-      _ ->
-        nil
+      {:ok, urls} when is_list(urls) -> first_reachable(urls)
+      _ -> nil
     end
   rescue
     _ -> nil
   catch
     _, _ -> nil
+  end
+
+  # The host agent reports where the control plane runs, not whether this VM can
+  # get there: on a host that isolates its guests from each other, the direct
+  # address never answers. Trusting it unchecked made every request time out
+  # while the configured URL worked. Runs in the refresh task, never on the
+  # request path.
+  @doc false
+  def first_reachable(urls) do
+    url = Enum.find(urls, &(is_binary(&1) and reachable?(&1)))
+    if url, do: Logger.debug("OpsCenterClient: using mesh-internal ops_center #{url} (B-1314)")
+    url
+  end
+
+  # Any HTTP answer proves the path. No token is sent.
+  defp reachable?(url) do
+    match?(
+      {:ok, %Req.Response{}},
+      Req.get(String.trim_trailing(url, "/") <> "/health",
+        receive_timeout: @discovery_probe_timeout_ms,
+        connect_options: [timeout: @discovery_probe_timeout_ms],
+        retry: false,
+        redirect: false
+      )
+    )
+  rescue
+    _ -> false
   end
 
   # `nil` is cached too — a host whose fusebox cannot answer should not spawn a
