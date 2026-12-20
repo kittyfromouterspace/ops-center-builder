@@ -220,6 +220,26 @@ defmodule BuildAgent.BuildPipelineTest do
     end
   end
 
+  describe "sandbox_spec/3" do
+    test "asdf finds the shared installs although the sandbox has its own HOME" do
+      # asdf's data dir defaults to $HOME/.asdf. The sandbox points HOME at a
+      # per-project directory, so every shim answered "unknown command: mix"
+      # and no build got past deps.get.
+      build = %{
+        project_slug: "demo_site",
+        source_ref: String.duplicate("a", 40),
+        id: "b1",
+        version: "0.1.0"
+      }
+
+      spec = BuildPipeline.sandbox_spec(build, "/build/demo_site", [{"MIX_ENV", "prod"}])
+
+      assert {"ASDF_DATA_DIR", "/root/.asdf"} in spec.env
+      assert "/root/.asdf" in spec.ro
+      refute spec.home == "/root"
+    end
+  end
+
   describe "per-project toolchain (OpsCenter.Runtime.Toolchain)" do
     # B-1189 / 2026-10-13: a fresh cache could not bootstrap, because the
     # bootstrap looked for setup-toolchain.sh in the rootfs and it was not
