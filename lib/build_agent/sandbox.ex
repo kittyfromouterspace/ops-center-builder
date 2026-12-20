@@ -166,9 +166,28 @@ defmodule BuildAgent.Sandbox do
       |> child_env(spec.home)
       |> Enum.flat_map(fn {k, v} -> ["--setenv", k, v] end)
 
+    dirs = mount_point_parents(@system_ro ++ spec.ro ++ spec.rw ++ spec.ro_over)
+
     namespaces ++
       user ++
-      system ++ fresh ++ ro ++ rw ++ ro_over ++ ["--clearenv"] ++ env ++ ["--chdir", cd]
+      dirs ++ system ++ fresh ++ ro ++ rw ++ ro_over ++ ["--clearenv"] ++ env ++ ["--chdir", cd]
+  end
+
+  # bwrap creates missing parents of a mount point with the caller's umask. The
+  # agent runs under 077, so /etc (for the single-file binds) and /root came out
+  # 0700: the build user could not read musl's loader config, and every
+  # dynamically linked program failed with "Error loading shared library ...:
+  # Permission denied". Create them world-readable first. They are empty
+  # directories on the sandbox's own tmpfs root, so this exposes nothing.
+  defp mount_point_parents(paths) do
+    paths
+    |> Enum.flat_map(fn path ->
+      path |> Path.split() |> Enum.drop(-1) |> Enum.scan(&Path.join(&2, &1))
+    end)
+    |> Enum.reject(&(&1 == "/"))
+    |> Enum.uniq()
+    |> Enum.sort_by(&{length(Path.split(&1)), &1})
+    |> Enum.flat_map(&["--perms", "0755", "--dir", &1])
   end
 
   defp inner(%{privileged?: true} = spec, exe, args) do

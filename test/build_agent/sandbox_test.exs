@@ -38,6 +38,14 @@ defmodule BuildAgent.SandboxTest do
     |> Enum.map(fn [_, src, dst] -> {src, dst} end)
   end
 
+  defp parents(path) do
+    path
+    |> Path.split()
+    |> Enum.drop(-1)
+    |> Enum.scan(&Path.join(&2, &1))
+    |> Enum.reject(&(&1 == "/"))
+  end
+
   defp before_sep(argv), do: Enum.take_while(argv, &(&1 != "--"))
   defp after_sep(argv), do: argv |> Enum.drop_while(&(&1 != "--")) |> tl()
 
@@ -87,6 +95,32 @@ defmodule BuildAgent.SandboxTest do
           ] do
         refute forbidden in sources, "#{forbidden} must not be visible in the sandbox"
       end
+    end
+
+    test "every directory bwrap creates for a mount point is world-readable" do
+      # bwrap creates missing mount points with the caller's umask. Under the
+      # agent's 077, /etc came out 0700, the build user could not read musl's
+      # loader config, and every dynamically linked program (bash, ls, mix)
+      # failed with "Error loading shared library ...: Permission denied".
+      {:ok, {_, argv}} = Sandbox.command(spec(), "mix", ["compile"])
+      opts = before_sep(argv)
+
+      dirs =
+        opts
+        |> Enum.chunk_every(4, 1, :discard)
+        |> Enum.filter(&match?(["--perms", "0755", "--dir", _], &1))
+        |> Enum.map(&List.last/1)
+
+      first_bind =
+        Enum.find_index(opts, &(&1 in ~w(--bind --ro-bind --ro-bind-try)))
+
+      for dest <- Enum.map(binds(opts, "--bind") ++ binds(opts, "--ro-bind-try"), &elem(&1, 1)),
+          parent <- parents(dest) do
+        assert parent in dirs, "#{parent} (parent of #{dest}) is created without --perms 0755"
+        assert Enum.find_index(opts, &(&1 == parent)) < first_bind
+      end
+
+      assert "/etc" in dirs and "/root" in dirs
     end
 
     test "fresh /proc, /dev, /tmp and private namespaces" do
