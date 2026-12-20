@@ -139,7 +139,10 @@ defmodule BuildAgent.SandboxTest do
 
       assert ["--proc", "/proc"] in Enum.chunk_every(opts, 2, 1)
       assert ["--dev", "/dev"] in Enum.chunk_every(opts, 2, 1)
-      assert ["--tmpfs", "/tmp"] in Enum.chunk_every(opts, 2, 1)
+      # Writable for the build uid (sticky, like a real /tmp). A plain --tmpfs
+      # is root-owned 0755 under a root bwrap: TMPDIR=/tmp was unwritable and
+      # Tailwind's standalone binary could not unpack its native watcher.
+      assert ["--perms", "1777", "--tmpfs", "/tmp"] in Enum.chunk_every(opts, 4, 1)
 
       for flag <-
             ~w(--unshare-pid --unshare-ipc --unshare-uts --die-with-parent --new-session --clearenv) do

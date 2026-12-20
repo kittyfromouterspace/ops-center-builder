@@ -157,7 +157,9 @@ defmodule BuildAgent.Sandbox do
     user = if spec.privileged?, do: [], else: ["--unshare-user"]
 
     system = Enum.flat_map(@system_ro, &["--ro-bind-try", &1, &1])
-    fresh = ~w(--proc /proc --dev /dev --tmpfs /tmp)
+    # /tmp sticky and world-writable: a plain --tmpfs is root-owned 0755 under
+    # a root bwrap, and the build uid could not write to its TMPDIR.
+    fresh = ~w(--proc /proc --dev /dev --perms 1777 --tmpfs /tmp)
     ro = Enum.flat_map(spec.ro, &["--ro-bind-try", &1, &1])
     rw = Enum.flat_map(spec.rw, &["--bind", &1, &1])
     # After the writable binds, so they shadow paths inside them (.git).
