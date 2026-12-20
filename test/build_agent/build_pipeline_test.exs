@@ -221,6 +221,18 @@ defmodule BuildAgent.BuildPipelineTest do
   end
 
   describe "sandbox_spec/3" do
+    test "the sandbox git config trusts the root-owned mirrors" do
+      # git strips GIT_CONFIG_* from the environment when it starts upload-pack
+      # for a local repository, so safe.directory has to come from a file:
+      # "detected dubious ownership" stopped every build with a git dependency.
+      dir = Path.join(System.tmp_dir!(), "ba_gc_#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf(dir) end)
+
+      assert {:ok, path} = BuildPipeline.ensure_sandbox_gitconfig(dir)
+      assert File.read!(path) =~ ~r/\[safe\]\s+directory = \*/
+      assert {:ok, ^path} = BuildPipeline.ensure_sandbox_gitconfig(dir)
+    end
+
     test "asdf finds the shared installs although the sandbox has its own HOME" do
       # asdf's data dir defaults to $HOME/.asdf. The sandbox points HOME at a
       # per-project directory, so every shim answered "unknown command: mix"
