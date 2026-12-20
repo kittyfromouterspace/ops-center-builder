@@ -32,6 +32,7 @@ defmodule BuildAgent.Sandbox do
   defstruct rw: [],
             ro: [],
             ro_over: [],
+            ro_files: [],
             home: nil,
             cd: nil,
             env: [],
@@ -45,6 +46,7 @@ defmodule BuildAgent.Sandbox do
           rw: [Path.t()],
           ro: [Path.t()],
           ro_over: [Path.t()],
+          ro_files: [{Path.t(), Path.t()}],
           home: Path.t(),
           cd: Path.t(),
           env: [{String.t(), String.t() | nil}],
@@ -166,11 +168,18 @@ defmodule BuildAgent.Sandbox do
       |> child_env(spec.home)
       |> Enum.flat_map(fn {k, v} -> ["--setenv", k, v] end)
 
-    dirs = mount_point_parents(@system_ro ++ spec.ro ++ spec.rw ++ spec.ro_over)
+    # Trusted single files, bound by source -> destination (the git config).
+    files = Enum.flat_map(spec.ro_files, fn {src, dest} -> ["--ro-bind", src, dest] end)
+
+    dirs =
+      mount_point_parents(
+        @system_ro ++ spec.ro ++ spec.rw ++ spec.ro_over ++ Enum.map(spec.ro_files, &elem(&1, 1))
+      )
 
     namespaces ++
       user ++
-      dirs ++ system ++ fresh ++ ro ++ rw ++ ro_over ++ ["--clearenv"] ++ env ++ ["--chdir", cd]
+      dirs ++
+      system ++ files ++ fresh ++ ro ++ rw ++ ro_over ++ ["--clearenv"] ++ env ++ ["--chdir", cd]
   end
 
   # bwrap creates missing parents of a mount point with the caller's umask. The

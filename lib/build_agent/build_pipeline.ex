@@ -2506,6 +2506,7 @@ defmodule BuildAgent.BuildPipeline do
         sandbox_trusted_dir(build)
       ],
       ro_over: [Path.join(dir, ".git")],
+      ro_files: sandbox_gitconfig_bind(),
       home: sandbox_home(build),
       cd: cd,
       # asdf's data dir defaults to $HOME/.asdf, and the sandbox has its own
@@ -2518,6 +2519,35 @@ defmodule BuildAgent.BuildPipeline do
       bwrap: System.find_executable("bwrap") || "bwrap",
       setpriv: System.find_executable("setpriv") || "setpriv"
     }
+  end
+
+  @sandbox_gitconfig "[safe]\n\tdirectory = *\n"
+
+  # git strips GIT_CONFIG_* from the environment when it starts upload-pack for a
+  # local repository, so the safe.directory in git_mirror_env/1 never reaches it
+  # and the root-owned mirrors fail with "detected dubious ownership". Bound at
+  # /etc/gitconfig, git reads this as system config, which it keeps.
+  defp sandbox_gitconfig_bind do
+    case ensure_sandbox_gitconfig(@sandbox_root) do
+      {:ok, path} -> [{path, "/etc/gitconfig"}]
+      {:error, _} -> []
+    end
+  end
+
+  @doc false
+  @spec ensure_sandbox_gitconfig(Path.t()) :: {:ok, Path.t()} | {:error, term()}
+  def ensure_sandbox_gitconfig(dir) do
+    path = Path.join(dir, "gitconfig")
+
+    with false <- File.read(path) == {:ok, @sandbox_gitconfig},
+         :ok <- File.mkdir_p(dir),
+         :ok <- File.write(path, @sandbox_gitconfig),
+         :ok <- File.chmod(path, 0o644) do
+      {:ok, path}
+    else
+      true -> {:ok, path}
+      {:error, _} = error -> error
+    end
   end
 
   defp sandbox_privileged? do

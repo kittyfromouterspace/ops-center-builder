@@ -123,6 +123,16 @@ defmodule BuildAgent.SandboxTest do
       assert "/etc" in dirs and "/root" in dirs
     end
 
+    test "single trusted files are bound read-only at their destination" do
+      spec = spec(ro_files: [{"/build/_sandbox/gitconfig", "/etc/gitconfig"}])
+      {:ok, {_, argv}} = Sandbox.command(spec, "mix", ["deps.get"])
+
+      assert {"/build/_sandbox/gitconfig", "/etc/gitconfig"} in binds(
+               before_sep(argv),
+               "--ro-bind"
+             )
+    end
+
     test "fresh /proc, /dev, /tmp and private namespaces" do
       {:ok, {_, argv}} = Sandbox.command(spec(), "mix", ["compile"])
       opts = before_sep(argv)
