@@ -2508,7 +2508,10 @@ defmodule BuildAgent.BuildPipeline do
       ro_over: [Path.join(dir, ".git")],
       home: sandbox_home(build),
       cd: cd,
-      env: env ++ Sandbox.git_mirror_env(existing_git_mirrors(dir)),
+      # asdf's data dir defaults to $HOME/.asdf, and the sandbox has its own
+      # HOME: without this every shim answers "unknown command: mix".
+      env:
+        env ++ [{"ASDF_DATA_DIR", @asdf_dir}] ++ Sandbox.git_mirror_env(existing_git_mirrors(dir)),
       uid: uid,
       gid: gid,
       privileged?: sandbox_privileged?(),
