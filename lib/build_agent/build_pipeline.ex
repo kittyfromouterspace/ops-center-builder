@@ -24,6 +24,7 @@ defmodule BuildAgent.BuildPipeline do
   alias BuildAgent.OpsCenterClient
   alias BuildAgent.Profiles.Common
   alias BuildAgent.Sandbox
+  alias BuildAgent.SecureFile
   alias BuildAgent.TagVerification
   alias OpsCenter.Runtime.Toolchain
 
@@ -2859,8 +2860,7 @@ defmodule BuildAgent.BuildPipeline do
       token ->
         netrc_path = "/root/.netrc"
         content = "machine github.com\nlogin x-access-token\npassword #{token}\n"
-        File.write!(netrc_path, content)
-        File.chmod!(netrc_path, 0o600)
+        SecureFile.write!(netrc_path, content)
     end
   end
 
@@ -2885,8 +2885,7 @@ defmodule BuildAgent.BuildPipeline do
         slug = k |> String.replace_prefix("DEPLOY_KEY_", "") |> String.downcase()
         path = Path.join(ssh_dir, "deploy_key_#{slug}")
         File.mkdir_p!(ssh_dir)
-        File.write!(path, normalize_pem(pem))
-        File.chmod!(path, 0o600)
+        SecureFile.write!(path, normalize_pem(pem))
       end
     end)
   end
@@ -3016,8 +3015,7 @@ defmodule BuildAgent.BuildPipeline do
     updated = ssh_config_with_aliases(existing, ssh_dir, names, known_hosts)
 
     if updated != existing do
-      File.write!(config_path, updated)
-      File.chmod!(config_path, 0o600)
+      SecureFile.write!(config_path, updated)
     end
   end
 
