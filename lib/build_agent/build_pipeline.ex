@@ -809,7 +809,10 @@ defmodule BuildAgent.BuildPipeline do
 
   defp clone_or_pull(build) do
     project_dir = project_dir(build.project_slug)
-    repo_url = clone_url(build)
+    # B-4: git_env carries a per-repo token header when the project clones
+    # with GITHUB_TOKEN_<SLUG>; empty otherwise. Only these git commands get it.
+    {repo_url, git_env} = clone_source(build)
+    git = fn args, cd -> git_cmd(args, cd, build, env_override: git_env) end
     target = checkout_target(build)
 
     if File.dir?(project_dir) do
@@ -822,24 +825,12 @@ defmodule BuildAgent.BuildPipeline do
       )
 
       with :ok <-
-             git_cmd(
-               ["remote", "set-url", "--end-of-options", "origin", repo_url],
-               project_dir,
-               build
-             ),
-           :ok <- fetch_with_corruption_repair(project_dir, build),
+             git.(["remote", "set-url", "--end-of-options", "origin", repo_url], project_dir),
+           :ok <- fetch_with_corruption_repair(project_dir, build, git_env),
            :ok <-
-             git_cmd(
-               ["checkout", "--end-of-options", build.branch, "--"],
-               project_dir,
-               build
-             ),
+             git.(["checkout", "--end-of-options", build.branch, "--"], project_dir),
            :ok <-
-             git_cmd(
-               ["reset", "--hard", "--end-of-options", target, "--"],
-               project_dir,
-               build
-             ),
+             git.(["reset", "--hard", "--end-of-options", target, "--"], project_dir),
            :ok <- git_clean(project_dir, build) do
         :ok
       end
@@ -849,19 +840,11 @@ defmodule BuildAgent.BuildPipeline do
       File.mkdir_p!(@build_root)
 
       with :ok <-
-             git_cmd(["clone", "--", repo_url, build.project_slug], @build_root, build),
+             git.(["clone", "--", repo_url, build.project_slug], @build_root),
            :ok <-
-             git_cmd(
-               ["checkout", "--end-of-options", build.branch, "--"],
-               project_dir,
-               build
-             ),
+             git.(["checkout", "--end-of-options", build.branch, "--"], project_dir),
            :ok <-
-             git_cmd(
-               ["reset", "--hard", "--end-of-options", target, "--"],
-               project_dir,
-               build
-             ) do
+             git.(["reset", "--hard", "--end-of-options", target, "--"], project_dir) do
         :ok
       end
     end
@@ -888,8 +871,8 @@ defmodule BuildAgent.BuildPipeline do
   #
   # Sweeping only on failure keeps the happy path free: `find` over a large
   # object store costs real time on every build, and this condition is rare.
-  defp fetch_with_corruption_repair(project_dir, build) do
-    case git_cmd(["fetch", "origin"], project_dir, build) do
+  defp fetch_with_corruption_repair(project_dir, build, git_env) do
+    case git_cmd(["fetch", "origin"], project_dir, build, env_override: git_env) do
       :ok ->
         :ok
 
@@ -911,7 +894,7 @@ defmodule BuildAgent.BuildPipeline do
                build,
                trusted: true
              ) do
-          :ok -> git_cmd(["fetch", "origin"], project_dir, build)
+          :ok -> git_cmd(["fetch", "origin"], project_dir, build, env_override: git_env)
           _ -> err
         end
     end
@@ -960,6 +943,67 @@ defmodule BuildAgent.BuildPipeline do
     deploy_key = Path.join(ssh_dir, "deploy_key_#{build.project_slug}")
     repo_url_with_alias(build.repo_url, build.project_slug, File.exists?(deploy_key))
   end
+
+  @doc """
+  B-4: the clone URL and the extra git environment for the project's own
+  clone/fetch.
+
+  The deploy key wins (`clone_url/2`, no extra env). Without one, a
+  `GITHUB_TOKEN_<SLUG>` (bundle binding on build_agent; slug upper-cased,
+  `-` → `_`) makes the clone go over https with an `Authorization` header
+  scoped to exactly that repo URL. The header travels in git's environment
+  config (`GIT_CONFIG_COUNT`/`_KEY_n`/`_VALUE_n`), so the token is never
+  written to disk, never on a command line, and never sent to another repo.
+  A non-GitHub repo never gets it. Options as `clone_url/2`.
+  """
+  def clone_source(build, opts \\ []) do
+    url = clone_url(build, opts)
+    env = Keyword.get_lazy(opts, :env, &System.get_env/0)
+    ssh_dir = Keyword.get(opts, :ssh_dir, @ssh_dir)
+    has_key = File.exists?(Path.join(ssh_dir, "deploy_key_#{build.project_slug}"))
+
+    with false <- has_key,
+         token when is_binary(token) <- project_github_token(env, build.project_slug),
+         {:ok, https} <- github_https_url(build.repo_url) do
+      header = "Authorization: Basic " <> Base.encode64("x-access-token:" <> token)
+
+      {https,
+       %{
+         "GIT_TERMINAL_PROMPT" => "0",
+         "GIT_CONFIG_COUNT" => "1",
+         "GIT_CONFIG_KEY_0" => "http.#{https}.extraHeader",
+         "GIT_CONFIG_VALUE_0" => header
+       }}
+    else
+      _ -> {url, %{}}
+    end
+  end
+
+  defp project_github_token(env, slug) do
+    key = "GITHUB_TOKEN_" <> (slug |> String.upcase() |> String.replace("-", "_"))
+
+    case Map.get(Map.new(env), key) do
+      value when is_binary(value) ->
+        case String.trim(value) do
+          "" -> nil
+          token -> token
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  @github_repo ~r{\A(?:git@github\.com:|ssh://git@github\.com/|https://github\.com/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?\z}
+
+  defp github_https_url(repo_url) when is_binary(repo_url) do
+    case Regex.run(@github_repo, repo_url) do
+      [_, org, repo] -> {:ok, "https://github.com/#{org}/#{repo}.git"}
+      _ -> :error
+    end
+  end
+
+  defp github_https_url(_), do: :error
 
   defp prepare_ssh_auth(opts) do
     materialize_deploy_keys(opts)
