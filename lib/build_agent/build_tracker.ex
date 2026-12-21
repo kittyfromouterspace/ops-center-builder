@@ -45,6 +45,10 @@ defmodule BuildAgent.BuildTracker do
     :build_queue_id,
     :artifact_hash,
     :release_cookie,
+    # B-4874: build only from a release tag signed by a trusted key
+    :verify_tag,
+    :allowed_signers,
+    :tag_signer,
     memory: 512,
     cpu: 1,
     disk_size_mb: 512,
@@ -134,6 +138,8 @@ defmodule BuildAgent.BuildTracker do
       source_ref: params[:source_ref],
       build_queue_id: params[:build_queue_id],
       release_cookie: params[:release_cookie],
+      verify_tag: params[:verify_tag],
+      allowed_signers: params[:allowed_signers],
       started_at: DateTime.utc_now(),
       status: :pending
     }

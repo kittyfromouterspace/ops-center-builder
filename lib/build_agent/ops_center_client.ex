@@ -67,7 +67,7 @@ defmodule BuildAgent.OpsCenterClient do
       :ok ->
         case BuildAgent.PgWriter.upsert_artifact(attrs) do
           :ok ->
-            :ok
+            record_release_tag(attrs)
 
           {:error, _reason} ->
             body = build_register_body(attrs)
@@ -583,6 +583,26 @@ defmodule BuildAgent.OpsCenterClient do
     _ -> :ok
   end
 
+  # B-4874: kept out of the main upsert so an OpsCenter that has not added
+  # the columns still registers every other build. Failing here leaves the
+  # artifact without a signer, which OpsCenter treats as unverified: safe.
+  defp record_release_tag(%{release_tag: tag, release_tag_signer: signer} = attrs)
+       when is_binary(tag) and is_binary(signer) do
+    case BuildAgent.PgWriter.record_release_tag(attrs) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "OpsCenterClient: release tag #{tag} not recorded on the artifact: #{inspect(reason)}"
+        )
+
+        :ok
+    end
+  end
+
+  defp record_release_tag(_attrs), do: :ok
+
   defp build_register_body(attrs) do
     %{
       "project_slug" => fetch!(attrs, :project_slug),
@@ -598,6 +618,8 @@ defmodule BuildAgent.OpsCenterClient do
     |> maybe_put("commit_count", attrs[:commit_count])
     |> maybe_put("changed_paths", attrs[:changed_paths])
     |> maybe_put("tickets", attrs[:tickets])
+    |> maybe_put("release_tag", attrs[:release_tag])
+    |> maybe_put("release_tag_signer", attrs[:release_tag_signer])
     |> maybe_put("size_bytes", attrs[:size_bytes])
     |> maybe_put("status", attrs[:status] && to_string(attrs[:status]))
     |> maybe_put("present_on_servers", attrs[:present_on_servers])

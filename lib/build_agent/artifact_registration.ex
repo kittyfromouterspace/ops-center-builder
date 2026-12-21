@@ -112,6 +112,9 @@ defmodule BuildAgent.ArtifactRegistration do
           commit_count: opts[:commit_count],
           changed_paths: opts[:changed_paths],
           tickets: opts[:tickets],
+          # B-4874: the signed release tag this was built from, if verified.
+          release_tag: opts[:release_tag],
+          release_tag_signer: opts[:release_tag_signer],
           size_bytes: size_bytes,
           status: "building",
           build_started_at: encode_dt(opts[:build_started_at]),

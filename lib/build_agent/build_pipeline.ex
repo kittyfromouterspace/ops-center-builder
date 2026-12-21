@@ -24,6 +24,7 @@ defmodule BuildAgent.BuildPipeline do
   alias BuildAgent.OpsCenterClient
   alias BuildAgent.Profiles.Common
   alias BuildAgent.Sandbox
+  alias BuildAgent.TagVerification
   alias OpsCenter.Runtime.Toolchain
 
   @build_root "/build"
@@ -61,6 +62,7 @@ defmodule BuildAgent.BuildPipeline do
     with {:ok, build} <- BuildTracker.get_build(build_id),
          _ = push_telemetry(build, "build", "pipeline_started", %{steps: @build_steps}),
          {:ok, build} <- step(build, "clone", &clone_or_pull/1),
+         {:ok, build} <- maybe_verify_source_step(build),
          {:ok, build} <- step(build, "toolchain", &profile_toolchain_step/1),
          {:ok, build} <- step(build, "cache_heal", &heal_truncated_build_cache/1),
          {:ok, build} <- step(build, "deps", &deps_step/1),
@@ -100,6 +102,32 @@ defmodule BuildAgent.BuildPipeline do
         end
     end
   end
+
+  # B-4874: a release build is built only from a tag signed by a key the
+  # installation trusts. Runs right after clone, before any of the source's
+  # own code (deps, compile hooks) can run. Builds without `verify_tag` skip it.
+  defp maybe_verify_source_step(%{verify_tag: tag} = build) when is_binary(tag) and tag != "" do
+    step(build, "verify_source", &verify_source(&1, project_dir(&1.project_slug)))
+  end
+
+  defp maybe_verify_source_step(build), do: {:ok, build}
+
+  @doc false
+  def verify_source(%{verify_tag: tag} = build, dir) when is_binary(tag) and tag != "" do
+    case TagVerification.verify(dir, tag, build.source_ref || "", build.allowed_signers) do
+      {:ok, %{signer: signer}} ->
+        progress(build, :building, "==> #{tag} is signed by #{signer}")
+        BuildTracker.update_build(build.id, %{tag_signer: signer})
+
+      {:error, reason} ->
+        {:error, "release tag #{tag} refused: #{format_tag_error(reason)}"}
+    end
+  end
+
+  def verify_source(build, _dir), do: {:ok, build}
+
+  defp format_tag_error({:git_failed, out}), do: "git failed: #{out}"
+  defp format_tag_error(reason), do: to_string(reason)
 
   # Bare-metal projects (e.g. Fusebox) do not run inside a Firecracker
   # VM, so there is no .ext4 to bake or boot. The reconciler invokes
@@ -638,7 +666,10 @@ defmodule BuildAgent.BuildPipeline do
         extension: Keyword.get(register_opts, :extension),
         # B-120: tell OpsCenter the artifact kind so the reconciler knows to
         # assemble (tarball) vs direct-boot (image). Derived from the extension.
-        artifact_kind: artifact_kind_for(Keyword.get(register_opts, :extension))
+        artifact_kind: artifact_kind_for(Keyword.get(register_opts, :extension)),
+        # B-4874: set only when verify_source accepted the tag.
+        release_tag: build.tag_signer && build.verify_tag,
+        release_tag_signer: build.tag_signer
       }
       # Register on the BUILD HOST's fusebox (where mix release just wrote the
       # tarball — `fusebox_node` is the build-host default, and build_server_name

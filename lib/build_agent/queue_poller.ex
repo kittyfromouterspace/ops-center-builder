@@ -256,6 +256,10 @@ defmodule BuildAgent.QueuePoller do
       workspace_image_variant: get(payload, "workspace_image_variant"),
       source_ref: get(payload, "source_ref"),
       build_queue_id: get(payload, "build_queue_id"),
+      # B-4874: a release build names its tag and the installation's
+      # allowed signers; the pipeline refuses to build an unverified tag.
+      verify_tag: get(payload, "verify_tag"),
+      allowed_signers: get(payload, "allowed_signers"),
       # `deploy_mode` controls which Fusebox.DeployOrchestrator path
       # runs after build (bare_metal vs hot vs cold). BuildTracker.parse_deploy_mode
       # falls back to :cold if absent — so for fusebox / other bare-metal
