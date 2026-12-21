@@ -41,6 +41,16 @@ defmodule BuildAgent.CloneUrlTest do
              "github.com ssh-ed25519 "
   end
 
+  # B-5127: the key and the ssh config are secrets, 0600 from the first byte.
+  test "the deploy key and the ssh config are 0600", ctx do
+    BuildPipeline.clone_url(ctx.build, ctx.opts)
+
+    for file <- ["deploy_key_app", "config"] do
+      mode = Bitwise.band(File.stat!(Path.join(ctx.opts[:ssh_dir], file)).mode, 0o777)
+      assert mode == 0o600, "#{file} is #{Integer.to_string(mode, 8)}"
+    end
+  end
+
   test "without a deploy key the URL is unchanged", ctx do
     opts = Keyword.put(ctx.opts, :env, %{})
     assert BuildPipeline.clone_url(ctx.build, opts) == "git@github.com:org/app.git"
