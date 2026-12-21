@@ -29,6 +29,7 @@ known_hosts, gitconfig, allowed signers) keep their current writes.
 
 - `SecureFile`: final mode 0600; the temp file is 0600 and holds the
   content just before the rename (test hook); an existing 0644 target ends
-  up 0600; no temp file is left behind; a pre-existing temp name or symlink
-  is refused.
+  up 0600; no temp file is left behind, also when a step fails. (The temp
+  name is random and created with `O_EXCL`, so an existing file or symlink of
+  that name makes the write fail instead of being followed.)
 - Deploy keys through `clone_url/2`: key file 0600, ssh config 0600.
