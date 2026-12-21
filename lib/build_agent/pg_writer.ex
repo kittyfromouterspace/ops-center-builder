@@ -86,6 +86,30 @@ defmodule BuildAgent.PgWriter do
   end
 
   @doc """
+  B-4874: record the signed release tag an artifact was built from, and the
+  fingerprint of the key that signed it. Separate from `upsert_artifact/1` so
+  an OpsCenter without these columns still registers every other build.
+  """
+  def record_release_tag(attrs) when is_map(attrs) do
+    with :ok <- require_pool() do
+      run(
+        """
+        UPDATE build_artifacts a
+        SET release_tag = $1, release_tag_signer = $2, updated_at = NOW()
+        FROM projects p
+        WHERE p.id = a.project_id AND p.slug = $3 AND a.artifact_hash = $4
+        """,
+        [
+          attrs[:release_tag],
+          attrs[:release_tag_signer],
+          attrs[:project_slug],
+          attrs[:artifact_hash]
+        ]
+      )
+    end
+  end
+
+  @doc """
   The `source_ref` of the project's most recent **ready** artifact (B-738).
 
   This is the authoritative base for an artifact's commit range: what
