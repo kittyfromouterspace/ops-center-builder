@@ -27,6 +27,10 @@ defmodule BuildAgent.BuildPipeline do
   alias BuildAgent.TagVerification
   alias OpsCenter.Runtime.Toolchain
 
+  # B-5125: where deploy keys, ssh aliases and git URL rewrites live on the build VM.
+  @ssh_dir "/root/.ssh"
+  @gitconfig "/root/.gitconfig"
+
   @build_root "/build"
   @releases_dir "/build/releases"
   @host_image_dir "/var/lib/firecracker/images"
@@ -804,7 +808,7 @@ defmodule BuildAgent.BuildPipeline do
 
   defp clone_or_pull(build) do
     project_dir = project_dir(build.project_slug)
-    repo_url = resolve_repo_url(build)
+    repo_url = clone_url(build)
     target = checkout_target(build)
 
     if File.dir?(project_dir) do
@@ -938,12 +942,27 @@ defmodule BuildAgent.BuildPipeline do
     git_cmd(["clean", "-fd"], project_dir, build)
   end
 
-  # Rewrites the repo URL to use the SSH host alias when a project-specific
-  # deploy key exists, so clone/fetch use that key without setting
-  # GIT_SSH_COMMAND (which would affect all git operations).
-  defp resolve_repo_url(build) do
-    deploy_key = "/root/.ssh/deploy_key_#{build.project_slug}"
+  @doc """
+  The URL to clone/fetch: the SSH host alias when the project has a deploy key,
+  so clone/fetch use that key without setting GIT_SSH_COMMAND (which would
+  affect all git operations).
+
+  B-5125: the keys, aliases and pinned known_hosts are prepared FIRST. They
+  used to appear only when the first command's `build_env/1` ran, after this
+  decision, so on a fresh builder VM the first build of a private project
+  cloned the bare github.com URL and failed (`Host key verification failed`).
+  Options (tests): `:ssh_dir`, `:gitconfig`, `:env`.
+  """
+  def clone_url(build, opts \\ []) do
+    prepare_ssh_auth(opts)
+    ssh_dir = Keyword.get(opts, :ssh_dir, @ssh_dir)
+    deploy_key = Path.join(ssh_dir, "deploy_key_#{build.project_slug}")
     repo_url_with_alias(build.repo_url, build.project_slug, File.exists?(deploy_key))
+  end
+
+  defp prepare_ssh_auth(opts) do
+    materialize_deploy_keys(opts)
+    setup_github_ssh_auth(opts)
   end
 
   @doc """
@@ -2766,9 +2785,7 @@ defmodule BuildAgent.BuildPipeline do
 
     maybe_write_netrc(build.secrets)
 
-    materialize_deploy_keys()
-
-    setup_github_ssh_auth()
+    prepare_ssh_auth([])
 
     ensure_musl_compat_shim()
 
@@ -2858,14 +2875,16 @@ defmodule BuildAgent.BuildPipeline do
   # the OS env at boot → here we write it to a file (git/ssh need files). This
   # is the reproducible replacement for hand-staging keys onto the sidecar: a
   # fresh VM (or rebuilt sidecar) re-materializes them from its boot bundle.
-  defp materialize_deploy_keys do
-    System.get_env()
+  defp materialize_deploy_keys(opts) do
+    ssh_dir = Keyword.get(opts, :ssh_dir, @ssh_dir)
+
+    Keyword.get_lazy(opts, :env, &System.get_env/0)
     |> Enum.filter(fn {k, v} -> String.starts_with?(k, "DEPLOY_KEY_") and is_binary(v) end)
     |> Enum.each(fn {k, pem} ->
       if String.trim(pem) != "" do
         slug = k |> String.replace_prefix("DEPLOY_KEY_", "") |> String.downcase()
-        path = "/root/.ssh/deploy_key_#{slug}"
-        File.mkdir_p!("/root/.ssh")
+        path = Path.join(ssh_dir, "deploy_key_#{slug}")
+        File.mkdir_p!(ssh_dir)
         File.write!(path, normalize_pem(pem))
         File.chmod!(path, 0o600)
       end
@@ -2952,8 +2971,8 @@ defmodule BuildAgent.BuildPipeline do
   # Reproducible + self-provisioning: runs on every build, so a fresh
   # reconciler-managed VM (whose sidecar ssh dir has only the keys) wires
   # itself up with no manual step. Mirrors the static VM's init-extra.sh.
-  defp setup_github_ssh_auth do
-    ssh_dir = "/root/.ssh"
+  defp setup_github_ssh_auth(opts) do
+    ssh_dir = Keyword.get(opts, :ssh_dir, @ssh_dir)
 
     names =
       case File.ls(ssh_dir) do
@@ -2973,7 +2992,7 @@ defmodule BuildAgent.BuildPipeline do
     File.chmod!(known_hosts, 0o644)
 
     write_ssh_aliases(ssh_dir, names, known_hosts)
-    write_git_insteadof(names)
+    write_git_insteadof(names, Keyword.get(opts, :gitconfig, @gitconfig))
   end
 
   @doc "The ssh_config block for one deploy-key host alias (strict host keys)."
@@ -3018,8 +3037,8 @@ defmodule BuildAgent.BuildPipeline do
 
   # /root/.gitconfig is fully derived from the deploy keys present, so it's
   # safe to (idempotently) rewrite it each build.
-  defp write_git_insteadof(names) do
-    File.write!("/root/.gitconfig", git_insteadof_config(names, github_org()))
+  defp write_git_insteadof(names, gitconfig) do
+    File.write!(gitconfig, git_insteadof_config(names, github_org()))
   end
 
   @doc """
