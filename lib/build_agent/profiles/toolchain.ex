@@ -24,31 +24,59 @@ defmodule BuildAgent.Profiles.Toolchain do
     php84-xml php84-zip
   )
 
-  # composer.lock ext-* name → Alpine package (where one exists).
+  # composer.lock ext-* name → Alpine package (where one exists; every name
+  # is checked against Alpine in the profiles test). Extensions built into
+  # Alpine's php84 (json, hash, pcre, filter, …) need none.
   @ext_packages %{
+    "apcu" => "php84-pecl-apcu",
+    "bcmath" => "php84-bcmath",
     "bz2" => "php84-bz2",
     "calendar" => "php84-calendar",
+    "ctype" => "php84-ctype",
     "curl" => "php84-curl",
     "dom" => "php84-dom",
     "exif" => "php84-exif",
     "fileinfo" => "php84-fileinfo",
     "ftp" => "php84-ftp",
     "gd" => "php84-gd",
+    "gettext" => "php84-gettext",
     "gmp" => "php84-gmp",
+    "iconv" => "php84-iconv",
+    "igbinary" => "php84-pecl-igbinary",
+    "imagick" => "php84-pecl-imagick",
     "intl" => "php84-intl",
+    "ldap" => "php84-ldap",
     "mbstring" => "php84-mbstring",
     "mysqli" => "php84-mysqli",
+    "opcache" => "php84-opcache",
     "openssl" => "php84-openssl",
     "pcntl" => "php84-pcntl",
     "pdo" => "php84-pdo",
     "pdo_mysql" => "php84-pdo_mysql",
     "pdo_pgsql" => "php84-pdo_pgsql",
+    "pdo_sqlite" => "php84-pdo_sqlite",
     "pgsql" => "php84-pgsql",
+    "phar" => "php84-phar",
+    "posix" => "php84-posix",
+    "redis" => "php84-pecl-redis",
+    "session" => "php84-session",
     "simplexml" => "php84-simplexml",
+    "soap" => "php84-soap",
+    "sockets" => "php84-sockets",
     "sodium" => "php84-sodium",
+    "sqlite3" => "php84-sqlite3",
+    "tokenizer" => "php84-tokenizer",
     "xml" => "php84-xml",
+    "xmlreader" => "php84-xmlreader",
+    "xmlwriter" => "php84-xmlwriter",
+    "xsl" => "php84-xsl",
     "zip" => "php84-zip"
   }
+
+  @doc false
+  # Every Alpine package name the mapping can produce (for the test that
+  # checks them against Alpine).
+  def ext_package_names, do: @ext_packages |> Map.values() |> Enum.uniq()
 
   @doc "Ensure the toolchain for the build's stack. Returns {:ok, build} | {:error, _}."
   @spec ensure(map()) :: {:ok, map()} | {:error, term()}
@@ -81,27 +109,37 @@ defmodule BuildAgent.Profiles.Toolchain do
   """
   @spec php_packages_for_lock(Path.t()) :: [String.t()]
   def php_packages_for_lock(lock_path) do
-    exts =
-      case File.read(lock_path) do
-        {:ok, json} ->
-          case Jason.decode(json) do
-            {:ok, %{"packages" => packages}} ->
-              packages
-              |> Enum.flat_map(fn pkg -> Map.keys(pkg["require"] || %{}) end)
-              |> Enum.filter(&String.starts_with?(&1, "ext-"))
-              |> Enum.map(&String.trim_leading(&1, "ext-"))
-              |> Enum.uniq()
+    Enum.uniq(@php_base_packages ++ php_extension_packages_for_lock(lock_path))
+  end
 
-            _ ->
-              []
-          end
+  @doc """
+  Alpine packages for the `ext-*` requirements in `composer.lock`: every
+  package's `require` and the root's (`platform`; not `platform-dev`, the
+  install is `--no-dev`). Unknown extensions are skipped. The guest image
+  gets these too (`Package.write_packages_file/3`), so build and runtime
+  agree.
+  """
+  @spec php_extension_packages_for_lock(Path.t()) :: [String.t()]
+  def php_extension_packages_for_lock(lock_path) do
+    with {:ok, json} <- File.read(lock_path),
+         {:ok, %{} = lock} <- Jason.decode(json) do
+      package_reqs =
+        lock
+        |> Map.get("packages", [])
+        |> List.wrap()
+        |> Enum.flat_map(fn pkg -> Map.keys((is_map(pkg) && pkg["require"]) || %{}) end)
 
-        _ ->
-          []
-      end
+      root_reqs = Map.keys(lock["platform"] || %{})
 
-    mapped = Enum.map(exts, fn ext -> @ext_packages[ext] end) |> Enum.reject(&is_nil/1)
-    Enum.uniq(@php_base_packages ++ mapped)
+      (package_reqs ++ root_reqs)
+      |> Enum.filter(&String.starts_with?(&1, "ext-"))
+      |> Enum.map(&(&1 |> String.trim_leading("ext-") |> String.downcase()))
+      |> Enum.uniq()
+      |> Enum.map(&@ext_packages[&1])
+      |> Enum.reject(&is_nil/1)
+    else
+      _ -> []
+    end
   end
 
   defp php_packages(build) do

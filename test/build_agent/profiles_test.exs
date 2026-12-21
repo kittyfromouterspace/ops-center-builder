@@ -87,6 +87,16 @@ defmodule BuildAgent.ProfilesTest do
       assert "php84" in pkgs
       refute Enum.any?(pkgs, &String.contains?(&1, "unknownthing"))
     end
+
+    test "the root's ext requirements (lock platform) map too" do
+      root =
+        tmp_tree([
+          {"composer.lock",
+           Jason.encode!(%{"packages" => [], "platform" => %{"ext-intl" => "*", "php" => "^8.4"}})}
+        ])
+
+      assert "php84-intl" in Toolchain.php_packages_for_lock(Path.join(root, "composer.lock"))
+    end
   end
 
   describe "php_plain" do
@@ -124,6 +134,62 @@ defmodule BuildAgent.ProfilesTest do
       assert content =~ "nginx"
       assert content =~ "php84-redis"
       assert content =~ "libpq"
+    end
+
+    test "laravel guest carries the extensions Laravel itself needs" do
+      pkgs = Package.stack_packages(:laravel)
+
+      for ext <- ~w(ctype dom fileinfo pdo session tokenizer pcntl posix) do
+        assert "php84-#{ext}" in pkgs, "php84-#{ext} missing from the laravel guest"
+      end
+    end
+
+    test "laravel guest manifest carries the lock's extensions, the root's included" do
+      root =
+        tmp_tree([
+          {"composer.lock",
+           Jason.encode!(%{
+             "packages" => [%{"require" => %{"ext-exif" => "*", "ext-redis" => "*"}}],
+             "platform" => %{"php" => "^8.4", "ext-intl" => "*"},
+             "platform-dev" => %{"ext-xdebug" => "*"}
+           })}
+        ])
+
+      staging = staging(root)
+      File.mkdir_p!(staging)
+      assert :ok = Package.write_packages_file(build(:laravel), root, staging)
+
+      lines =
+        root
+        |> staging()
+        |> Path.join(".fusebox-packages")
+        |> File.read!()
+        |> String.split("\n", trim: true)
+
+      assert "php84-exif" in lines
+      assert "php84-pecl-redis" in lines
+      assert "php84-intl" in lines
+      refute Enum.any?(lines, &String.contains?(&1, "xdebug"))
+      assert "php84-fpm" in lines
+      assert lines == Enum.uniq(lines)
+    end
+
+    test "every package name we install exists in Alpine" do
+      # Checked against Alpine 3.22 (apk search -x), 2026-12-21.
+      known = ~w(php84 php84-fpm php84-bcmath php84-bz2 php84-calendar php84-ctype php84-curl
+        php84-dom php84-exif php84-fileinfo php84-ftp php84-gd php84-gettext php84-gmp
+        php84-iconv php84-intl php84-ldap php84-mbstring php84-mysqli php84-mysqlnd
+        php84-opcache php84-openssl php84-pcntl php84-pdo php84-pdo_mysql php84-pdo_pgsql
+        php84-pdo_sqlite php84-pecl-apcu php84-pecl-igbinary php84-pecl-imagick
+        php84-pecl-redis php84-pgsql php84-phar php84-posix php84-session php84-simplexml
+        php84-soap php84-sockets php84-sodium php84-sqlite3 php84-tokenizer php84-xml
+        php84-xmlreader php84-xmlwriter php84-xsl php84-zip nginx openssl)
+
+      all =
+        Package.stack_packages(:laravel) ++
+          Package.stack_packages(:php_plain) ++ Toolchain.ext_package_names()
+
+      assert Enum.reject(all, &(&1 in known)) == []
     end
 
     test "nextjs defaults are musl nodejs + openssl; phoenix has none" do

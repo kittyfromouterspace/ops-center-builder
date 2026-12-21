@@ -205,13 +205,21 @@ defmodule BuildAgent.Profiles.Package do
   releases-dir copy). Project `packages` files are unioned on top.
   """
   @spec stack_packages(atom()) :: [String.t()]
+  # Laravel's own requirements (ctype, dom, fileinfo, pdo, session,
+  # tokenizer, …) are separate Alpine packages; pcntl/posix are needed by
+  # queue workers (Horizon) and the runtime's fpm wrapper. Extensions the
+  # app's composer.lock asks for are added per build.
   def stack_packages(:laravel) do
-    ~w(php84 php84-fpm php84-mbstring php84-xml php84-zip php84-curl php84-intl
-       php84-gd php84-bcmath php84-mysqlnd php84-pdo_mysql php84-openssl nginx openssl)
+    ~w(php84 php84-fpm php84-opcache php84-ctype php84-curl php84-dom php84-fileinfo
+       php84-iconv php84-mbstring php84-openssl php84-pdo php84-pdo_mysql php84-mysqlnd
+       php84-session php84-simplexml php84-sodium php84-tokenizer php84-xml
+       php84-xmlwriter php84-zip php84-intl php84-gd php84-bcmath php84-pcntl
+       php84-posix nginx openssl)
   end
 
   def stack_packages(:php_plain) do
-    ~w(php84 php84-fpm php84-mysqlnd php84-pdo_mysql nginx openssl)
+    ~w(php84 php84-fpm php84-opcache php84-ctype php84-pdo php84-session php84-mysqlnd
+       php84-pdo_mysql nginx openssl)
   end
 
   def stack_packages(:nextjs), do: ~w(nodejs openssl)
@@ -235,13 +243,25 @@ defmodule BuildAgent.Profiles.Package do
           []
       end
 
-    packages = Enum.uniq(defaults ++ project_pkgs)
+    packages = Enum.uniq(defaults ++ lock_extension_packages(build, dir) ++ project_pkgs)
 
     if packages != [] do
       File.write!(Path.join(staging, ".fusebox-packages"), Enum.join(packages, "\n") <> "\n")
     end
 
     :ok
+  end
+
+  # The extensions the build installed from composer.lock, so the guest
+  # can load what the app was built against.
+  defp lock_extension_packages(build, dir) do
+    if Common.stack_of(build) in [:laravel, :php_plain] do
+      BuildAgent.Profiles.Toolchain.php_extension_packages_for_lock(
+        Path.join(dir, "composer.lock")
+      )
+    else
+      []
+    end
   end
 
   defp require_dir(dir, error) do
