@@ -2866,10 +2866,52 @@ defmodule BuildAgent.BuildPipeline do
         slug = k |> String.replace_prefix("DEPLOY_KEY_", "") |> String.downcase()
         path = "/root/.ssh/deploy_key_#{slug}"
         File.mkdir_p!("/root/.ssh")
-        File.write!(path, if(String.ends_with?(pem, "\n"), do: pem, else: pem <> "\n"))
+        File.write!(path, normalize_pem(pem))
         File.chmod!(path, 0o600)
       end
     end)
+  end
+
+  @pem_block ~r/-----BEGIN ([A-Z0-9 ]+)-----(.*?)-----END \1-----/s
+
+  @doc """
+  B-5116: the key file OpenSSH will read. A key pasted into a single-line form
+  field loses its line breaks, and a textarea sends CRLF; OpenSSH refuses both
+  (`error in libcrypto`). Line endings become LF and the value ends in one
+  newline. A PEM block whose body has no line breaks (collapsed, or spaces in
+  their place) is re-wrapped: 70 columns for OpenSSH keys, 64 for the rest.
+  A well-formed key comes out unchanged.
+  """
+  @spec normalize_pem(String.t()) :: String.t()
+  def normalize_pem(value) when is_binary(value) do
+    text = value |> String.replace("\r\n", "\n") |> String.replace("\r", "\n")
+
+    case Regex.run(@pem_block, text) do
+      [_block, label, body] ->
+        if String.contains?(String.trim(body), "\n") do
+          ensure_newline(text)
+        else
+          width = if label == "OPENSSH PRIVATE KEY", do: 70, else: 64
+          lines = body |> String.replace(~r/\s+/, "") |> chunk(width)
+
+          Enum.join(["-----BEGIN #{label}-----" | lines] ++ ["-----END #{label}-----"], "\n") <>
+            "\n"
+        end
+
+      nil ->
+        ensure_newline(text)
+    end
+  end
+
+  defp ensure_newline(text), do: String.trim_trailing(text, "\n") <> "\n"
+
+  defp chunk("", _width), do: []
+
+  defp chunk(text, width) when byte_size(text) <= width, do: [text]
+
+  defp chunk(text, width) do
+    <<line::binary-size(^width), rest::binary>> = text
+    [line | chunk(rest, width)]
   end
 
   # GitHub's published SSH host keys (docs.github.com, "GitHub's SSH key
