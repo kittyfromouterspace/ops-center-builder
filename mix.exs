@@ -31,7 +31,7 @@ defmodule BuildAgent.MixProject do
     [
       # B-2827: the fleet quality gate runner (scripts/quality.sh +
       # BuildAgent.Steps.* execute through it).
-      {:ops_center_runtime, github: "kittyfromouterspace/opscenter-runtime", ref: "ecb9807"},
+      {:ops_center_runtime, github: "kittyfromouterspace/opscenter-runtime", tag: "v1.1.4"},
       # B-135: bandit/plug removed — the build_agent is a pull-mode worker with
       # no HTTP surface (the vestigial loopback /health + 410'd /builds listener
       # was a boot-order hazard ahead of the QueuePoller).
