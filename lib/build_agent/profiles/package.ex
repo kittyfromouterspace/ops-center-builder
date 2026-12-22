@@ -38,6 +38,7 @@ defmodule BuildAgent.Profiles.Package do
 
     with :ok <- assemble(build, dir, staging),
          :ok <- write_packages_file(build, dir, staging),
+         :ok <- write_version_file(build, dir, staging),
          :ok <- assert_no_env_files(staging) do
       case Common.tarball!(build, staging) do
         :ok -> {:ok, build}
@@ -195,6 +196,33 @@ defmodule BuildAgent.Profiles.Package do
     end
 
     _ = src_venv
+    :ok
+  end
+
+  @version_name ~r/\A[0-9A-Za-z._+-]{1,64}\z/
+
+  @doc """
+  B-7: `.opscenter/version` holds the nearest tag reachable from the built
+  commit (`git describe --tags --abbrev=0`), without a leading `v` — what
+  deploy scripts used to write into `.env` (e.g. Laravel's APP_VERSION). The
+  app's start script reads it. No tag, no git checkout, or a tag name outside
+  `[0-9A-Za-z._+-]{1,64}` (the repository chooses it, a start script puts it
+  in the environment): no file. Never fails the build.
+  """
+  @spec write_version_file(map(), Path.t(), Path.t()) :: :ok
+  def write_version_file(_build, dir, staging) do
+    with true <- File.exists?(Path.join(dir, ".git")),
+         {out, 0} <-
+           System.cmd("git", ["-C", dir, "describe", "--tags", "--abbrev=0"],
+             stderr_to_stdout: true
+           ),
+         version = out |> String.trim() |> String.replace_prefix("v", ""),
+         true <- Regex.match?(@version_name, version) do
+      path = Path.join(staging, ".opscenter/version")
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, version <> "\n")
+    end
+
     :ok
   end
 

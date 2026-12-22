@@ -122,6 +122,81 @@ defmodule BuildAgent.ProfilesTest do
     end
   end
 
+  describe "source version (B-7)" do
+    defp git!(dir, args) do
+      {out, 0} =
+        System.cmd("git", ["-c", "user.name=t", "-c", "user.email=t@example.org" | args],
+          cd: dir,
+          stderr_to_stdout: true
+        )
+
+      out
+    end
+
+    defp repo_with_commits(n) do
+      root = tmp_tree([{"README.md", "0"}])
+      git!(root, ["init", "-q"])
+      git!(root, ["add", "."])
+      git!(root, ["commit", "-q", "-m", "c0"])
+
+      for i <- 1..(n - 1)//1 do
+        File.write!(Path.join(root, "README.md"), "#{i}")
+        git!(root, ["commit", "-q", "-am", "c#{i}"])
+      end
+
+      root
+    end
+
+    defp version_file(root), do: Path.join(staging(root), ".opscenter/version")
+
+    defp write_version(root) do
+      File.mkdir_p!(staging(root))
+      Package.write_version_file(build(:laravel), root, staging(root))
+    end
+
+    test "the nearest tag, without its v, lands in .opscenter/version" do
+      root = repo_with_commits(1)
+      git!(root, ["tag", "v2.12.0"])
+
+      assert :ok = write_version(root)
+      assert File.read!(version_file(root)) == "2.12.0\n"
+    end
+
+    test "a tag on a later commit is not the built commit's version" do
+      root = repo_with_commits(1)
+      git!(root, ["tag", "v1.0.0"])
+      File.write!(Path.join(root, "README.md"), "later")
+      git!(root, ["commit", "-q", "-am", "later"])
+      git!(root, ["tag", "v1.1.0"])
+      git!(root, ["checkout", "-q", "HEAD~1"])
+
+      assert :ok = write_version(root)
+      assert File.read!(version_file(root)) == "1.0.0\n"
+    end
+
+    test "no tag: no file" do
+      root = repo_with_commits(1)
+
+      assert :ok = write_version(root)
+      refute File.exists?(version_file(root))
+    end
+
+    test "a tag name with unsafe characters: no file" do
+      root = repo_with_commits(1)
+      git!(root, ["tag", "v1$(reboot)"])
+
+      assert :ok = write_version(root)
+      refute File.exists?(version_file(root))
+    end
+
+    test "not a git repository: no file, no crash" do
+      root = tmp_tree([{"README.md", "x"}])
+
+      assert :ok = write_version(root)
+      refute File.exists?(version_file(root))
+    end
+  end
+
   describe "guest packages manifest" do
     test "laravel defaults + project packages file union into .fusebox-packages" do
       root = tmp_tree([{"packages", "php84-redis\n# comment\nlibpq\n"}])

@@ -4,7 +4,7 @@ defmodule BuildAgent.Profiles.Assets do
 
     * laravel — `npm ci` (when package.json exists; deps step already
       ran composer) + `npm run build` (vite) when a build script exists
-    * nextjs — `npm run build` with a 4 GB heap ceiling (Shimbu-class
+    * nextjs — `npm run build` with a 4 GB heap ceiling (larger apps'
       builds OOM at Node defaults; the build VM is sized for this) and
       telemetry off. `SKIP_ENV_VALIDATION` is set so apps whose env
       schema validates at import don't fail the build on missing
