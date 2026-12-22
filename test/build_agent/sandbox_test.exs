@@ -97,6 +97,15 @@ defmodule BuildAgent.SandboxTest do
       end
     end
 
+    # B-5160: Alpine's PHP loads its extensions from /etc/phpNN/conf.d; without
+    # it Composer stops with "PHP's phar extension is missing".
+    test "PHP's config dirs are bound read-only" do
+      {:ok, {_, argv}} = Sandbox.command(spec(), "php", ["composer.phar", "install"])
+      ro = binds(argv, "--ro-bind-try")
+
+      for v <- ~w(82 83 84 85), do: assert({"/etc/php#{v}", "/etc/php#{v}"} in ro)
+    end
+
     test "every directory bwrap creates for a mount point is world-readable" do
       # bwrap creates missing mount points with the caller's umask. Under the
       # agent's 077, /etc came out 0700, the build user could not read musl's
