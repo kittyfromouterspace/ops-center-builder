@@ -12,15 +12,15 @@ plain-PHP profiles install `php84` and then run `php` (Composer installer,
 
 1. `Profiles.Toolchain`: after the PHP packages are installed, when no `php`
    is on the PATH and `php84` is, link `/usr/local/bin/php` to it. An
-   existing `php` is left alone.
-2. `php_cmd/0` resolves the executable once; the Composer installer,
-   `composer.phar` and lint use it.
+   existing `php` is left alone. `/usr/local/bin` is on the build PATH, so
+   the Composer installer, `composer.phar`, lint and Composer scripts all
+   find it without other changes.
 
 ## Tests
 
 - The link is made when only `php84` exists, and not when `php` exists
   (directories passed in, so the test needs no Alpine).
-- `php_cmd/0` falls back to `php84`.
+- Nothing happens when there is no `php84`.
 
 The guest image gets the same link from Fusebox (ops-center-host, same
 ticket).
