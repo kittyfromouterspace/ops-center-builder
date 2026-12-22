@@ -377,5 +377,63 @@ defmodule BuildAgent.ProfilesTest do
       assert :ok = Common.copy_tree!(root, dst, exclude_dirs: [".git", "out"])
       assert File.read_link!(Path.join(dst, "public_storage")) == "storage/app/public"
     end
+
+    # B-5164: a relative link resolves from its own directory, so a link
+    # below the root must climb with "..".
+    test "relative-ises an absolute link below the root from the link's own directory" do
+      root = tmp_tree([{"storage/app/public/file.txt", "hi"}, {"public/index.php", "<?php"}])
+      File.ln_s!(Path.join(root, "storage/app/public"), Path.join(root, "public/storage"))
+
+      dst = Path.join(root, "out")
+      assert :ok = Common.copy_tree!(root, dst, exclude_dirs: [".git", "out"])
+      assert File.read_link!(Path.join(dst, "public/storage")) == "../storage/app/public"
+      assert File.read!(Path.join(dst, "public/storage/file.txt")) == "hi"
+    end
+  end
+
+  describe "Package.check_symlinks/1 (B-5164)" do
+    test "passes a relative link with .. that stays inside the tree" do
+      root = tmp_tree([{"storage/app/public/media/a.jpg", "x"}, {"public/index.php", "<?php"}])
+      File.ln_s!("../storage/app/public/media", Path.join(root, "public/media"))
+
+      assert :ok = Package.check_symlinks(root)
+    end
+
+    test "refuses an absolute link outside the tree and names it" do
+      root = tmp_tree([{"public/index.php", "<?php"}])
+      File.ln_s!("/nonexistent/dev-machine/media", Path.join(root, "public/media"))
+
+      assert {:error, msg} = Package.check_symlinks(root)
+      assert is_binary(msg)
+
+      assert msg =~
+               "public/media -> /nonexistent/dev-machine/media leaves the app tree; make it relative or remove it"
+    end
+
+    test "refuses a relative link that climbs out of the tree" do
+      root = tmp_tree([{"public/index.php", "<?php"}])
+      File.ln_s!("../../etc", Path.join(root, "public/up"))
+
+      assert {:error, msg} = Package.check_symlinks(root)
+      assert msg =~ "public/up -> ../../etc leaves the app tree"
+    end
+
+    test "refuses an absolute link even when its path happens to be inside the tree" do
+      root = tmp_tree([{"storage/x", "x"}])
+      File.ln_s!(Path.join(root, "storage"), Path.join(root, "abs"))
+
+      assert {:error, msg} = Package.check_symlinks(root)
+      assert msg =~ "abs -> "
+    end
+
+    test "names every offending link" do
+      root = tmp_tree([{"a/keep", "x"}])
+      File.ln_s!("/one", Path.join(root, "a/l1"))
+      File.ln_s!("/two", Path.join(root, "l2"))
+
+      assert {:error, msg} = Package.check_symlinks(root)
+      assert msg =~ "a/l1 -> /one"
+      assert msg =~ "l2 -> /two"
+    end
   end
 end

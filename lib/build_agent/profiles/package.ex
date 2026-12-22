@@ -39,7 +39,8 @@ defmodule BuildAgent.Profiles.Package do
     with :ok <- assemble(build, dir, staging),
          :ok <- write_packages_file(build, dir, staging),
          :ok <- write_version_file(build, dir, staging),
-         :ok <- assert_no_env_files(staging) do
+         :ok <- assert_no_env_files(staging),
+         :ok <- check_symlinks(staging) do
       case Common.tarball!(build, staging) do
         :ok -> {:ok, build}
         {:error, _} = error -> error
@@ -316,6 +317,60 @@ defmodule BuildAgent.Profiles.Package do
   # Defense in depth: builders exclude .env* (and env.php for
   # php_plain), but a framework plugin or a nested example could
   # reintroduce one. Fail the build, name the file.
+  @doc """
+  B-5164: refuse symlinks in the staged tree whose target, resolved from the
+  link's own directory, leaves the tree. Absolute targets are refused: the
+  host agent unpacks the artifact elsewhere, so an absolute path never
+  points into the app. Returns one line per offending link.
+  """
+  @spec check_symlinks(Path.t()) :: :ok | {:error, String.t()}
+  def check_symlinks(staging) do
+    root = Path.expand(staging)
+
+    offenders =
+      root
+      |> Path.join("**/*")
+      |> Path.wildcard(match_dot: :dot)
+      |> Enum.flat_map(fn path ->
+        case File.read_link(path) do
+          {:ok, target} ->
+            if escapes?(path, target, root),
+              do: [{Path.relative_to(path, root), target}],
+              else: []
+
+          {:error, _} ->
+            []
+        end
+      end)
+      |> Enum.sort()
+
+    case offenders do
+      [] ->
+        :ok
+
+      _ ->
+        {:error,
+         Enum.map_join(offenders, "\n", fn {rel, target} ->
+           "#{rel} -> #{target} leaves the app tree; make it relative or remove it"
+         end)}
+    end
+  end
+
+  defp escapes?(_path, target, _root) when target == "", do: true
+
+  defp escapes?(path, target, root) do
+    case Path.type(target) do
+      :absolute ->
+        true
+
+      _ ->
+        # Lexical resolution from the link's directory: symlinked parents
+        # are themselves checked, so following them adds nothing.
+        resolved = Path.expand(target, Path.dirname(path))
+        not (resolved == root or String.starts_with?(resolved, root <> "/"))
+    end
+  end
+
   defp assert_no_env_files(staging) do
     offenders =
       staging
