@@ -59,11 +59,13 @@ defmodule BuildAgent.Sandbox do
 
   # System paths a toolchain needs. Each is bound read-only if it exists.
   # /etc is deliberately not bound as a whole: it holds /etc/app.env on a
-  # statically provisioned build VM.
+  # statically provisioned build VM. /etc/phpNN (B-5160) holds only PHP's
+  # php.ini and conf.d, which load its extensions (Composer needs phar).
   @system_ro ~w(/usr /bin /sbin /lib /lib64
                 /etc/ssl /etc/ca-certificates /etc/pki /etc/resolv.conf /etc/hosts
                 /etc/nsswitch.conf /etc/passwd /etc/group /etc/os-release
-                /etc/alpine-release /etc/localtime /etc/protocols /etc/services)
+                /etc/alpine-release /etc/localtime /etc/protocols /etc/services
+                /etc/php82 /etc/php83 /etc/php84 /etc/php85)
 
   # --- configuration ---------------------------------------------------------
 
