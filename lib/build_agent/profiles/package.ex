@@ -99,8 +99,68 @@ defmodule BuildAgent.Profiles.Package do
     with :ok <- require_dir(standalone, :missing_next_standalone),
          :ok <- Common.copy_tree!(standalone, staging, exclude_dirs: [".git"]),
          :ok <- copy_static_assets(dir, staging),
-         :ok <- copy_public(dir, staging) do
+         :ok <- copy_public(dir, staging),
+         :ok <- copy_prisma(dir, staging) do
       bundle_queue_worker(build, dir, staging)
+    end
+  end
+
+  # B-12: `prisma migrate deploy` in the guest needs the schema, the
+  # migrations and the CLI with its engines. The standalone tree carries only
+  # what the server imports (the client), so they are added here. Seeds and
+  # other files in prisma/ stay out.
+  defp copy_prisma(dir, staging) do
+    schema = Path.join(dir, "prisma/schema.prisma")
+
+    if File.regular?(schema) do
+      File.mkdir_p!(Path.join(staging, "prisma"))
+      File.cp!(schema, Path.join(staging, "prisma/schema.prisma"))
+
+      migrations = Path.join(dir, "prisma/migrations")
+
+      if File.dir?(migrations),
+        do: Common.copy_tree!(migrations, Path.join(staging, "prisma/migrations"))
+
+      for pkg <- node_closure(Path.join(dir, "node_modules"), ["prisma"]) do
+        Common.copy_tree!(
+          Path.join(dir, "node_modules/" <> pkg),
+          Path.join(staging, "node_modules/" <> pkg),
+          exclude_dirs: [".git"]
+        )
+      end
+    end
+
+    :ok
+  end
+
+  # The packages `roots` need at runtime, roots included: `dependencies` and
+  # `optionalDependencies` from each package.json, resolved in the flat
+  # (hoisted) node_modules. A package's own nested node_modules comes with its
+  # directory. Not installed (an optional dependency of another platform):
+  # skipped.
+  defp node_closure(node_modules, roots), do: node_closure(node_modules, roots, MapSet.new())
+
+  defp node_closure(_node_modules, [], seen), do: seen |> MapSet.to_list() |> Enum.sort()
+
+  defp node_closure(node_modules, [pkg | rest], seen) do
+    manifest = Path.join([node_modules, pkg, "package.json"])
+
+    cond do
+      MapSet.member?(seen, pkg) or not File.regular?(manifest) ->
+        node_closure(node_modules, rest, seen)
+
+      true ->
+        deps =
+          case manifest |> File.read!() |> Jason.decode() do
+            {:ok, json} when is_map(json) ->
+              Map.keys(json["dependencies"] || %{}) ++
+                Map.keys(json["optionalDependencies"] || %{})
+
+            _ ->
+              []
+          end
+
+        node_closure(node_modules, deps ++ rest, MapSet.put(seen, pkg))
     end
   end
 
@@ -135,26 +195,34 @@ defmodule BuildAgent.Profiles.Package do
       File.mkdir_p!(out_dir)
       out = Path.join(out_dir, "queue-worker.js")
 
-      case Common.run_cmd(
-             "npx",
-             [
-               "-y",
-               "esbuild",
-               "queue-worker.ts",
-               "--bundle",
-               "--platform=node",
-               "--target=node20",
-               "--outfile=#{out}"
-             ],
-             dir,
-             build
-           ) do
+      case Common.run_cmd("npx", queue_worker_esbuild_args(out), dir, build) do
         :ok -> :ok
         {:error, _} = error -> error
       end
     else
       :ok
     end
+  end
+
+  @doc """
+  esbuild arguments for `queue-worker.ts`. Prisma stays external (B-12):
+  bundled, `@prisma/client` looks for its generated client and engine
+  relative to the BUILD tree and fails in the guest; external, Node resolves
+  it from the artifact's `node_modules`, which the standalone tree carries.
+  """
+  @spec queue_worker_esbuild_args(Path.t()) :: [String.t()]
+  def queue_worker_esbuild_args(out) do
+    [
+      "-y",
+      "esbuild",
+      "queue-worker.ts",
+      "--bundle",
+      "--platform=node",
+      "--target=node20",
+      "--external:@prisma/client",
+      "--external:.prisma/client",
+      "--outfile=#{out}"
+    ]
   end
 
   defp flask_tree(dir, staging) do

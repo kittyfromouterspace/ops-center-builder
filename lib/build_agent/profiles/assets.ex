@@ -42,18 +42,38 @@ defmodule BuildAgent.Profiles.Assets do
     pkg = Path.join(dir, "package.json")
 
     if File.exists?(pkg) and build_script?(pkg, "build") do
-      heap = Map.get(build.config || %{}, "build_heap_mb") || "4096"
-
-      run(build, "npm", ["run", "build"], dir,
-        env_override: %{
-          "NODE_OPTIONS" => "--max-old-space-size=#{heap} --no-deprecation",
-          "NEXT_TELEMETRY_DISABLED" => "1",
-          "SKIP_ENV_VALIDATION" => "true"
-        }
-      )
+      run(build, "npm", ["run", "build"], dir, env_override: nextjs_build_env(build))
     else
       {:ok, build}
     end
+  end
+
+  @doc """
+  The env for a Next.js `npm run build`.
+
+  Next.js inlines `NEXT_PUBLIC_*` into the client bundle at build time, so a
+  value set only at runtime never reaches the browser (B-12). The project's
+  plain config is passed through for keys with that prefix and string
+  values; nothing else from the config is. Values with the prefix are public
+  by design (they ship to every browser), so secrets never belong there.
+  The build's own settings win over the config.
+  """
+  @spec nextjs_build_env(map()) :: %{String.t() => String.t()}
+  def nextjs_build_env(build) do
+    config = Map.get(build, :config) || %{}
+    heap = Map.get(config, "build_heap_mb") || "4096"
+
+    public =
+      for {"NEXT_PUBLIC_" <> _ = key, value} <- config,
+          is_binary(value),
+          into: %{},
+          do: {key, value}
+
+    Map.merge(public, %{
+      "NODE_OPTIONS" => "--max-old-space-size=#{heap} --no-deprecation",
+      "NEXT_TELEMETRY_DISABLED" => "1",
+      "SKIP_ENV_VALIDATION" => "true"
+    })
   end
 
   defp build_script?(pkg_path, script) do
