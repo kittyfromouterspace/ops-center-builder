@@ -343,6 +343,148 @@ defmodule BuildAgent.ProfilesTest do
       assert {:error, :missing_next_standalone} =
                Package.assemble(build(:nextjs), root, staging(root))
     end
+
+    # B-12: `prisma migrate deploy` needs the schema, the migrations and the
+    # CLI with its engines in the guest; the standalone tree has none of them.
+    test "Prisma schema, migrations and CLI ship with the artifact" do
+      root =
+        tmp_tree([
+          {".next/standalone/server.js", "// server"},
+          {".next/standalone/node_modules/@prisma/client/index.js", "client"},
+          {"prisma/schema.prisma", "datasource db {}"},
+          {"prisma/migrations/0001_init/migration.sql", "CREATE TABLE t (id int);"},
+          {"prisma/migrations/migration_lock.toml", "provider = \"mysql\""},
+          {"prisma/seed.ts", "dev only"},
+          {"node_modules/prisma/build/index.js", "cli"},
+          {"node_modules/prisma/package.json",
+           ~s({"dependencies": {"@prisma/engines": "5"}, "optionalDependencies": {"fsevents": "2"}})},
+          {"node_modules/@prisma/engines/package.json",
+           ~s({"dependencies": {"@prisma/debug": "5", "@prisma/get-platform": "5"}})},
+          {"node_modules/@prisma/engines/schema-engine-linux-musl-openssl-3.0.x", "bin"},
+          {"node_modules/@prisma/debug/package.json", "{}"},
+          {"node_modules/@prisma/get-platform/package.json",
+           ~s({"dependencies": {"@prisma/debug": "5"}})},
+          {"node_modules/unrelated/package.json", "{}"}
+        ])
+
+      assert :ok = Package.assemble(build(:nextjs), root, staging(root))
+      s = staging(root)
+      assert File.read!(Path.join(s, "prisma/schema.prisma")) == "datasource db {}"
+      assert File.exists?(Path.join(s, "prisma/migrations/0001_init/migration.sql"))
+      assert File.exists?(Path.join(s, "prisma/migrations/migration_lock.toml"))
+      refute File.exists?(Path.join(s, "prisma/seed.ts"))
+      assert File.exists?(Path.join(s, "node_modules/prisma/build/index.js"))
+
+      assert File.exists?(
+               Path.join(s, "node_modules/@prisma/engines/schema-engine-linux-musl-openssl-3.0.x")
+             )
+
+      # the CLI's dependency closure comes along (a missing optional one is skipped)
+      assert File.exists?(Path.join(s, "node_modules/@prisma/debug/package.json"))
+      assert File.exists?(Path.join(s, "node_modules/@prisma/get-platform/package.json"))
+      refute File.exists?(Path.join(s, "node_modules/unrelated"))
+      refute File.exists?(Path.join(s, "node_modules/fsevents"))
+
+      # the standalone tree's own client is kept
+      assert File.read!(Path.join(s, "node_modules/@prisma/client/index.js")) == "client"
+    end
+
+    test "an app without Prisma ships no Prisma files" do
+      root = tmp_tree([{".next/standalone/server.js", "// server"}])
+      assert :ok = Package.assemble(build(:nextjs), root, staging(root))
+      refute File.exists?(Path.join(staging(root), "prisma"))
+      refute File.exists?(Path.join(staging(root), "node_modules/prisma"))
+    end
+
+    # B-12: bundled into dist/, @prisma/client looks for its engine next to
+    # the BUILD tree's node_modules and fails in the guest.
+    test "the queue worker bundle keeps Prisma external" do
+      args = Package.queue_worker_esbuild_args("/out/dist/queue-worker.js")
+      assert "--bundle" in args
+      assert "--external:@prisma/client" in args
+      assert "--external:.prisma/client" in args
+      assert "--outfile=/out/dist/queue-worker.js" in args
+    end
+
+    # B-12: Next.js inlines NEXT_PUBLIC_* at build time; the project's plain
+    # config is the only place a value can come from.
+    test "npm run build gets the project's NEXT_PUBLIC_* config and nothing else" do
+      b =
+        build(:nextjs, %{
+          "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY" => "pk_test_x",
+          "NEXT_PUBLIC_APP_URL" => "https://app.example",
+          "NEXT_PUBLIC_EMPTY" => "",
+          "NEXT_PUBLIC_NOT_A_STRING" => 3,
+          "db_engine" => "mysql",
+          "STRIPE_SECRET_KEY" => "never"
+        })
+
+      env = BuildAgent.Profiles.Assets.nextjs_build_env(b)
+      assert env["NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY"] == "pk_test_x"
+      assert env["NEXT_PUBLIC_APP_URL"] == "https://app.example"
+      assert env["NEXT_PUBLIC_EMPTY"] == ""
+      refute Map.has_key?(env, "NEXT_PUBLIC_NOT_A_STRING")
+      refute Map.has_key?(env, "db_engine")
+      refute Map.has_key?(env, "STRIPE_SECRET_KEY")
+      assert env["SKIP_ENV_VALIDATION"] == "true"
+      assert env["NEXT_TELEMETRY_DISABLED"] == "1"
+      assert env["NODE_OPTIONS"] =~ "--max-old-space-size=4096"
+    end
+
+    test "a NEXT_PUBLIC_ key cannot override the build's own settings" do
+      env = BuildAgent.Profiles.Assets.nextjs_build_env(build(:nextjs, %{"NODE_OPTIONS" => "x"}))
+      assert env["NODE_OPTIONS"] =~ "--max-old-space-size"
+    end
+  end
+
+  # B-12: Prisma picks its engine from `openssl` on the BUILD machine. Without
+  # the binary it silently builds the OpenSSL 1.1 engine, and the app fails
+  # on its first query in the guest (Alpine, OpenSSL 3).
+  describe "Verify.prisma_engines/1" do
+    test "no Prisma, nothing to check" do
+      assert :ok = Verify.prisma_engines(tmp_tree([{"package.json", "{}"}]))
+    end
+
+    test "the guest's engine present: ok" do
+      root =
+        tmp_tree([
+          {"prisma/schema.prisma", "x"},
+          {"node_modules/.prisma/client/libquery_engine-linux-musl-openssl-3.0.x.so.node", "e"},
+          {"node_modules/.prisma/client/libquery_engine-linux-musl.so.node", "e"}
+        ])
+
+      assert :ok = Verify.prisma_engines(root)
+    end
+
+    test "only another platform's engine: a named error listing what was built" do
+      root =
+        tmp_tree([
+          {"prisma/schema.prisma", "x"},
+          {"node_modules/.prisma/client/libquery_engine-linux-musl.so.node", "e"}
+        ])
+
+      assert {:error, {:prisma_engine_mismatch, %{want: want, found: found}}} =
+               Verify.prisma_engines(root)
+
+      assert want == "linux-musl-openssl-3.0.x"
+      assert found == ["linux-musl"]
+    end
+
+    test "a schema engine for another platform is refused too" do
+      root =
+        tmp_tree([
+          {"prisma/schema.prisma", "x"},
+          {"node_modules/.prisma/client/libquery_engine-linux-musl-openssl-3.0.x.so.node", "e"},
+          {"node_modules/@prisma/engines/schema-engine-linux-musl", "e"}
+        ])
+
+      assert {:error, {:prisma_engine_mismatch, %{found: ["linux-musl"]}}} =
+               Verify.prisma_engines(root)
+    end
+
+    test "a client generated elsewhere (custom output) is not guessed at" do
+      assert :ok = Verify.prisma_engines(tmp_tree([{"prisma/schema.prisma", "x"}]))
+    end
   end
 
   describe "flask" do
