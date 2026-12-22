@@ -69,8 +69,10 @@ defmodule BuildAgent.Profiles.Common do
     * `:exclude_regexes` — regexes matched against repo-relative paths
 
   Symlinks are recreated; absolute symlink targets pointing inside the
-  source tree are relativised (a Forge-layout `public/storage -> /app/…`
-  symlink must not bake the build host's absolute path into the artifact).
+  source tree are relativised from the link's own directory (a Forge-layout
+  `public/storage -> /app/…` symlink must not bake the build host's absolute
+  path into the artifact). Links that leave the tree are copied as they are;
+  `Package.check_symlinks/1` refuses them before the tarball.
   """
   @spec copy_tree!(Path.t(), Path.t(), keyword()) :: :ok
   def copy_tree!(src, dst, opts \\ []) do
@@ -124,6 +126,12 @@ defmodule BuildAgent.Profiles.Common do
 
   defp symlinked?(path), do: match?({:ok, _}, File.read_link(path))
 
+  defp inside?(path, root) do
+    path = Path.expand(path)
+    root = Path.expand(root)
+    path == root or String.starts_with?(path, root <> "/")
+  end
+
   # True when any ANCESTOR of rel (not rel itself) is a symlink in src.
   defp through_symlink?(src, rel) do
     rel
@@ -145,8 +153,10 @@ defmodule BuildAgent.Profiles.Common do
     File.mkdir_p!(Path.dirname(dst_path))
 
     resolved =
-      if Path.type(link_target) == :absolute and String.starts_with?(link_target, src) do
-        Path.relative_to(link_target, src)
+      if Path.type(link_target) == :absolute and inside?(link_target, src) do
+        # B-5164: relative to the link's own directory, which is where a
+        # relative symlink resolves from.
+        Path.relative_to(link_target, Path.dirname(path), force: true)
       else
         link_target
       end
