@@ -98,33 +98,39 @@ defmodule BuildAgent.ProfilesTest do
       assert "php84-intl" in Toolchain.php_packages_for_lock(Path.join(root, "composer.lock"))
     end
 
-    # B-5157: Alpine's php84 installs only `php84`; the `php` command comes
-    # from php83. Composer, lint and composer scripts all run `php`.
-    test "links php to php84 when only php84 is installed" do
-      root = tmp_tree([{"usr/bin/php84", "#!/bin/sh\n"}])
-      src = Path.join(root, "usr/bin")
-      link_dir = Path.join(root, "usr/local/bin")
+    # B-5158: the PHP version comes from .tool-versions (default 8.4) and
+    # picks Alpine's phpNN package set; asdf shims php (OpsCenter.Runtime).
+    test "php_prefix/1: the pin picks the package set, 8.4 when unpinned" do
+      assert Toolchain.php_prefix(tmp_tree([{".tool-versions", "php 8.3.36\n"}])) ==
+               {:ok, "php83"}
 
-      assert :ok = Toolchain.link_php(src, link_dir)
-      link = Path.join(link_dir, "php")
-      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(link)
-      assert File.read_link!(link) == Path.join(src, "php84")
+      assert Toolchain.php_prefix(tmp_tree([{"composer.json", "{}"}])) == {:ok, "php84"}
+      assert {:error, msg} = Toolchain.php_prefix(tmp_tree([{".tool-versions", "php latest\n"}]))
+      assert msg =~ "major.minor"
     end
 
-    test "leaves an existing php alone" do
-      root = tmp_tree([{"usr/bin/php84", "84"}, {"usr/bin/php", "83"}])
-      link_dir = Path.join(root, "usr/local/bin")
+    test "packages follow the prefix, extensions included" do
+      root =
+        tmp_tree([
+          {"composer.lock",
+           Jason.encode!(%{
+             "packages" => [%{"require" => %{"ext-redis" => "*"}}],
+             "platform" => %{}
+           })}
+        ])
 
-      assert :ok = Toolchain.link_php(Path.join(root, "usr/bin"), link_dir)
-      refute File.exists?(Path.join(link_dir, "php"))
+      pkgs = Toolchain.php_packages_for_lock(Path.join(root, "composer.lock"), "php83")
+      assert "php83" in pkgs and "php83-pecl-redis" in pkgs and "php83-mbstring" in pkgs
+      refute Enum.any?(pkgs, &String.starts_with?(&1, "php84"))
     end
 
-    test "does nothing without php84" do
-      root = tmp_tree([{"usr/bin/true", ""}])
-      link_dir = Path.join(root, "usr/local/bin")
+    test "staged tools: php always, nodejs only with a package.json" do
+      pins = %{"php" => "8.3", "nodejs" => "22.23.5", "erlang" => "28.5"}
 
-      assert :ok = Toolchain.link_php(Path.join(root, "usr/bin"), link_dir)
-      refute File.exists?(Path.join(link_dir, "php"))
+      assert Toolchain.staged_pins(pins, tmp_tree([{"composer.json", "{}"}])) == %{"php" => "8.3"}
+
+      assert Toolchain.staged_pins(pins, tmp_tree([{"package.json", "{}"}])) ==
+               %{"php" => "8.3", "nodejs" => "22.23.5"}
     end
   end
 
@@ -240,6 +246,17 @@ defmodule BuildAgent.ProfilesTest do
       assert content =~ "libpq"
     end
 
+    test "the guest gets the pinned PHP's packages (B-5158)" do
+      root = tmp_tree([{".tool-versions", "php 8.3\n"}])
+      staging = staging(root)
+      File.mkdir_p!(staging)
+
+      assert :ok = Package.write_packages_file(build(:laravel), root, staging)
+      content = File.read!(Path.join(staging, ".fusebox-packages"))
+      assert content =~ "php83-fpm"
+      refute content =~ "php84"
+    end
+
     test "laravel guest carries the extensions Laravel itself needs" do
       pkgs = Package.stack_packages(:laravel)
 
@@ -279,21 +296,22 @@ defmodule BuildAgent.ProfilesTest do
     end
 
     test "every package name we install exists in Alpine" do
-      # Checked against Alpine 3.22 (apk search -x), 2026-12-21.
-      known = ~w(php84 php84-fpm php84-bcmath php84-bz2 php84-calendar php84-ctype php84-curl
-        php84-dom php84-exif php84-fileinfo php84-ftp php84-gd php84-gettext php84-gmp
-        php84-iconv php84-intl php84-ldap php84-mbstring php84-mysqli php84-mysqlnd
-        php84-opcache php84-openssl php84-pcntl php84-pdo php84-pdo_mysql php84-pdo_pgsql
-        php84-pdo_sqlite php84-pecl-apcu php84-pecl-igbinary php84-pecl-imagick
-        php84-pecl-redis php84-pgsql php84-phar php84-posix php84-session php84-simplexml
-        php84-soap php84-sockets php84-sodium php84-sqlite3 php84-tokenizer php84-xml
-        php84-xmlreader php84-xmlwriter php84-xsl php84-zip nginx openssl)
+      # Checked against Alpine 3.21 and 3.22 (apk search -x) for php82, php83
+      # and php84, 2026-12-22.
+      suffixes = ~w(fpm bcmath bz2 calendar ctype curl dom exif fileinfo ftp gd gettext gmp
+        iconv intl ldap mbstring mysqli mysqlnd opcache openssl pcntl pdo pdo_mysql pdo_pgsql
+        pdo_sqlite pecl-apcu pecl-igbinary pecl-imagick pecl-redis pgsql phar posix session
+        simplexml soap sockets sodium sqlite3 tokenizer xml xmlreader xmlwriter xsl zip)
 
-      all =
-        Package.stack_packages(:laravel) ++
-          Package.stack_packages(:php_plain) ++ Toolchain.ext_package_names()
+      for prefix <- ~w(php82 php83 php84) do
+        known = [prefix, "nginx", "openssl" | Enum.map(suffixes, &"#{prefix}-#{&1}")]
 
-      assert Enum.reject(all, &(&1 in known)) == []
+        all =
+          Package.stack_packages(:laravel, prefix) ++
+            Package.stack_packages(:php_plain, prefix) ++ Toolchain.ext_package_names(prefix)
+
+        assert Enum.reject(all, &(&1 in known)) == []
+      end
     end
 
     test "nextjs defaults are musl nodejs + openssl; phoenix has none" do

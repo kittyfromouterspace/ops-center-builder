@@ -232,32 +232,38 @@ defmodule BuildAgent.Profiles.Package do
   at assembly; the nightly prebake uses the same list from the
   releases-dir copy). Project `packages` files are unioned on top.
   """
-  @spec stack_packages(atom()) :: [String.t()]
+  @spec stack_packages(atom(), String.t()) :: [String.t()]
   # Laravel's own requirements (ctype, dom, fileinfo, pdo, session,
   # tokenizer, …) are separate Alpine packages; pcntl/posix are needed by
   # queue workers (Horizon) and the runtime's fpm wrapper. Extensions the
   # app's composer.lock asks for are added per build.
-  def stack_packages(:laravel) do
-    ~w(php84 php84-fpm php84-opcache php84-ctype php84-curl php84-dom php84-fileinfo
-       php84-iconv php84-mbstring php84-openssl php84-pdo php84-pdo_mysql php84-mysqlnd
-       php84-session php84-simplexml php84-sodium php84-tokenizer php84-xml
-       php84-xmlwriter php84-zip php84-intl php84-gd php84-bcmath php84-pcntl
-       php84-posix nginx openssl)
+  # `prefix` is Alpine's phpNN for the project's PHP pin (B-5158).
+  def stack_packages(stack, prefix \\ "php84")
+
+  def stack_packages(:laravel, prefix) do
+    php(
+      prefix,
+      ~w(fpm opcache ctype curl dom fileinfo iconv mbstring openssl pdo pdo_mysql mysqlnd
+         session simplexml sodium tokenizer xml xmlwriter zip intl gd bcmath pcntl posix)
+    ) ++ ~w(nginx openssl)
   end
 
-  def stack_packages(:php_plain) do
-    ~w(php84 php84-fpm php84-opcache php84-ctype php84-pdo php84-session php84-mysqlnd
-       php84-pdo_mysql nginx openssl)
+  def stack_packages(:php_plain, prefix) do
+    php(prefix, ~w(fpm opcache ctype pdo session mysqlnd pdo_mysql)) ++ ~w(nginx openssl)
   end
 
-  def stack_packages(:nextjs), do: ~w(nodejs openssl)
-  def stack_packages(:flask), do: ~w(python3)
-  def stack_packages(:static), do: ~w(python3)
-  def stack_packages(_stack), do: []
+  def stack_packages(:nextjs, _), do: ~w(nodejs openssl)
+  def stack_packages(:flask, _), do: ~w(python3)
+  def stack_packages(:static, _), do: ~w(python3)
+  def stack_packages(_stack, _), do: []
+
+  defp php(prefix, suffixes), do: [prefix | Enum.map(suffixes, &"#{prefix}-#{&1}")]
 
   @doc false
   def write_packages_file(build, dir, staging) do
-    defaults = stack_packages(Common.stack_of(build))
+    stack = Common.stack_of(build)
+    prefix = php_prefix(stack, dir)
+    defaults = stack_packages(stack, prefix)
 
     project_pkgs =
       case File.read(Path.join(dir, "packages")) do
@@ -271,7 +277,7 @@ defmodule BuildAgent.Profiles.Package do
           []
       end
 
-    packages = Enum.uniq(defaults ++ lock_extension_packages(build, dir) ++ project_pkgs)
+    packages = Enum.uniq(defaults ++ lock_extension_packages(build, dir, prefix) ++ project_pkgs)
 
     if packages != [] do
       File.write!(Path.join(staging, ".fusebox-packages"), Enum.join(packages, "\n") <> "\n")
@@ -282,15 +288,26 @@ defmodule BuildAgent.Profiles.Package do
 
   # The extensions the build installed from composer.lock, so the guest
   # can load what the app was built against.
-  defp lock_extension_packages(build, dir) do
+  defp lock_extension_packages(build, dir, prefix) do
     if Common.stack_of(build) in [:laravel, :php_plain] do
       BuildAgent.Profiles.Toolchain.php_extension_packages_for_lock(
-        Path.join(dir, "composer.lock")
+        Path.join(dir, "composer.lock"),
+        prefix
       )
     else
       []
     end
   end
+
+  # The toolchain step already refused an invalid pin, so fall back quietly.
+  defp php_prefix(stack, dir) when stack in [:laravel, :php_plain] do
+    case BuildAgent.Profiles.Toolchain.php_prefix(dir) do
+      {:ok, prefix} -> prefix
+      {:error, _} -> "php84"
+    end
+  end
+
+  defp php_prefix(_stack, _dir), do: "php84"
 
   defp require_dir(dir, error) do
     if File.dir?(dir), do: :ok, else: {:error, error}
