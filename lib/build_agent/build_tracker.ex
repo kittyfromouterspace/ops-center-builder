@@ -140,6 +140,9 @@ defmodule BuildAgent.BuildTracker do
       release_cookie: params[:release_cookie],
       verify_tag: params[:verify_tag],
       allowed_signers: params[:allowed_signers],
+      # B-5153: without these a non-Elixir build ran the Mix pipeline.
+      stack: params[:stack],
+      config: params[:config] || %{},
       started_at: DateTime.utc_now(),
       status: :pending
     }
