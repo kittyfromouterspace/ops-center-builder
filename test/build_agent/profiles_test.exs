@@ -97,6 +97,35 @@ defmodule BuildAgent.ProfilesTest do
 
       assert "php84-intl" in Toolchain.php_packages_for_lock(Path.join(root, "composer.lock"))
     end
+
+    # B-5157: Alpine's php84 installs only `php84`; the `php` command comes
+    # from php83. Composer, lint and composer scripts all run `php`.
+    test "links php to php84 when only php84 is installed" do
+      root = tmp_tree([{"usr/bin/php84", "#!/bin/sh\n"}])
+      src = Path.join(root, "usr/bin")
+      link_dir = Path.join(root, "usr/local/bin")
+
+      assert :ok = Toolchain.link_php(src, link_dir)
+      link = Path.join(link_dir, "php")
+      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(link)
+      assert File.read_link!(link) == Path.join(src, "php84")
+    end
+
+    test "leaves an existing php alone" do
+      root = tmp_tree([{"usr/bin/php84", "84"}, {"usr/bin/php", "83"}])
+      link_dir = Path.join(root, "usr/local/bin")
+
+      assert :ok = Toolchain.link_php(Path.join(root, "usr/bin"), link_dir)
+      refute File.exists?(Path.join(link_dir, "php"))
+    end
+
+    test "does nothing without php84" do
+      root = tmp_tree([{"usr/bin/true", ""}])
+      link_dir = Path.join(root, "usr/local/bin")
+
+      assert :ok = Toolchain.link_php(Path.join(root, "usr/bin"), link_dir)
+      refute File.exists?(Path.join(link_dir, "php"))
+    end
   end
 
   describe "php_plain" do

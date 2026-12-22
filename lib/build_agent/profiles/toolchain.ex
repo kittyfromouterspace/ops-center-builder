@@ -84,6 +84,7 @@ defmodule BuildAgent.Profiles.Toolchain do
     case Common.stack_of(build) do
       stack when stack in [:laravel, :php_plain] ->
         with :ok <- ensure_packages(build, php_packages(build)),
+             :ok <- link_php("/usr/bin", "/usr/local/bin"),
              :ok <- ensure_composer(build) do
           {:ok, build}
         end
@@ -139,6 +140,34 @@ defmodule BuildAgent.Profiles.Toolchain do
       |> Enum.reject(&is_nil/1)
     else
       _ -> []
+    end
+  end
+
+  @doc """
+  B-5157: Alpine's `php84` package installs only `php84`; the `php`
+  command comes from `php83`. Composer, `php -l` and Composer scripts run
+  `php`, so link `<link_dir>/php` to `<bin_dir>/php84` when `php84` is
+  there and no `php` is. An existing `php` is left alone.
+  """
+  @spec link_php(Path.t(), Path.t()) :: :ok | {:error, term()}
+  def link_php(bin_dir, link_dir) do
+    php84 = Path.join(bin_dir, "php84")
+    link = Path.join(link_dir, "php")
+
+    cond do
+      File.exists?(Path.join(bin_dir, "php")) ->
+        :ok
+
+      match?({:ok, _}, File.lstat(link)) ->
+        :ok
+
+      not File.exists?(php84) ->
+        :ok
+
+      true ->
+        with :ok <- File.mkdir_p(link_dir) do
+          File.ln_s(php84, link)
+        end
     end
   end
 
