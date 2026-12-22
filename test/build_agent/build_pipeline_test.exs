@@ -297,6 +297,15 @@ defmodule BuildAgent.BuildPipelineTest do
       assert env["MIX_HOME"] == "/build/.mix/per-elixir/#{env["ASDF_ELIXIR_VERSION"]}"
     end
 
+    test "PHP stacks always pin php (default 8.4); others do not (B-5158)", %{dir: dir} do
+      assert BuildPipeline.project_pins(dir, :laravel)["php"] == "8.4"
+      assert BuildPipeline.project_pins(dir, :php_plain)["php"] == "8.4"
+      refute Map.has_key?(BuildPipeline.project_pins(dir, :phoenix), "php")
+
+      File.write!(Path.join(dir, ".tool-versions"), "php 8.3.36\n")
+      assert Map.new(BuildPipeline.toolchain_env(dir, :laravel))["ASDF_PHP_VERSION"] == "8.3.36"
+    end
+
     test "a .tool-versions ABOVE the repo (e.g. /build's) is not the repo's", %{dir: dir} do
       File.write!(Path.join(dir, ".tool-versions"), "erlang 1.0-cache-root\n")
       repo = Path.join(dir, "some_project")

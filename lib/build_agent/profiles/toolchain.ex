@@ -5,9 +5,11 @@ defmodule BuildAgent.Profiles.Toolchain do
   Elixir stacks keep `BuildPipeline.ensure_toolchain/1` (asdf
   Erlang/Elixir/Node). Here:
 
-    * laravel/php_plain — PHP 8.4 + extensions via apk (musl-native;
-      extensions derived from `composer.lock` ext requirements), plus
-      Composer fetched once into the persistent sidecar tools dir.
+    * laravel/php_plain — Alpine's phpNN for the `.tool-versions` `php` pin
+      (default 8.4) + extensions via apk (musl-native; extensions derived
+      from `composer.lock` ext requirements), staged under asdf by
+      `OpsCenter.Runtime.Toolchain` so the `php` shim picks it (B-5158),
+      plus Composer fetched once into the persistent sidecar tools dir.
     * nextjs — the existing asdf Node install (elixir toolchain step
       also installs Node; reuse keeps one Node version story).
     * flask — Alpine python3 + pip-installed uv (cached by presence).
@@ -18,73 +20,84 @@ defmodule BuildAgent.Profiles.Toolchain do
 
   @tools_dir "/build/tools"
 
-  @php_base_packages ~w(
-    php84 php84-bcmath php84-ctype php84-curl php84-fileinfo php84-mbstring
-    php84-mysqlnd php84-openssl php84-pdo_mysql php84-phar php84-tokenizer
-    php84-xml php84-zip
+  # Suffixes of Alpine's phpNN-<suffix> packages; the prefix (php82/83/84)
+  # comes from the project's `php` pin (B-5158).
+  @php_base_suffixes ~w(
+    bcmath ctype curl fileinfo mbstring mysqlnd openssl pdo_mysql phar tokenizer xml zip
   )
 
-  # composer.lock ext-* name → Alpine package (where one exists; every name
-  # is checked against Alpine in the profiles test). Extensions built into
-  # Alpine's php84 (json, hash, pcre, filter, …) need none.
+  @default_php "8.4"
+
+  # composer.lock ext-* name → Alpine package suffix (where one exists; every
+  # name is checked against Alpine in the profiles test). Extensions built into
+  # Alpine's phpNN (json, hash, pcre, filter, …) need none.
   @ext_packages %{
-    "apcu" => "php84-pecl-apcu",
-    "bcmath" => "php84-bcmath",
-    "bz2" => "php84-bz2",
-    "calendar" => "php84-calendar",
-    "ctype" => "php84-ctype",
-    "curl" => "php84-curl",
-    "dom" => "php84-dom",
-    "exif" => "php84-exif",
-    "fileinfo" => "php84-fileinfo",
-    "ftp" => "php84-ftp",
-    "gd" => "php84-gd",
-    "gettext" => "php84-gettext",
-    "gmp" => "php84-gmp",
-    "iconv" => "php84-iconv",
-    "igbinary" => "php84-pecl-igbinary",
-    "imagick" => "php84-pecl-imagick",
-    "intl" => "php84-intl",
-    "ldap" => "php84-ldap",
-    "mbstring" => "php84-mbstring",
-    "mysqli" => "php84-mysqli",
-    "opcache" => "php84-opcache",
-    "openssl" => "php84-openssl",
-    "pcntl" => "php84-pcntl",
-    "pdo" => "php84-pdo",
-    "pdo_mysql" => "php84-pdo_mysql",
-    "pdo_pgsql" => "php84-pdo_pgsql",
-    "pdo_sqlite" => "php84-pdo_sqlite",
-    "pgsql" => "php84-pgsql",
-    "phar" => "php84-phar",
-    "posix" => "php84-posix",
-    "redis" => "php84-pecl-redis",
-    "session" => "php84-session",
-    "simplexml" => "php84-simplexml",
-    "soap" => "php84-soap",
-    "sockets" => "php84-sockets",
-    "sodium" => "php84-sodium",
-    "sqlite3" => "php84-sqlite3",
-    "tokenizer" => "php84-tokenizer",
-    "xml" => "php84-xml",
-    "xmlreader" => "php84-xmlreader",
-    "xmlwriter" => "php84-xmlwriter",
-    "xsl" => "php84-xsl",
-    "zip" => "php84-zip"
+    "apcu" => "pecl-apcu",
+    "bcmath" => "bcmath",
+    "bz2" => "bz2",
+    "calendar" => "calendar",
+    "ctype" => "ctype",
+    "curl" => "curl",
+    "dom" => "dom",
+    "exif" => "exif",
+    "fileinfo" => "fileinfo",
+    "ftp" => "ftp",
+    "gd" => "gd",
+    "gettext" => "gettext",
+    "gmp" => "gmp",
+    "iconv" => "iconv",
+    "igbinary" => "pecl-igbinary",
+    "imagick" => "pecl-imagick",
+    "intl" => "intl",
+    "ldap" => "ldap",
+    "mbstring" => "mbstring",
+    "mysqli" => "mysqli",
+    "opcache" => "opcache",
+    "openssl" => "openssl",
+    "pcntl" => "pcntl",
+    "pdo" => "pdo",
+    "pdo_mysql" => "pdo_mysql",
+    "pdo_pgsql" => "pdo_pgsql",
+    "pdo_sqlite" => "pdo_sqlite",
+    "pgsql" => "pgsql",
+    "phar" => "phar",
+    "posix" => "posix",
+    "redis" => "pecl-redis",
+    "session" => "session",
+    "simplexml" => "simplexml",
+    "soap" => "soap",
+    "sockets" => "sockets",
+    "sodium" => "sodium",
+    "sqlite3" => "sqlite3",
+    "tokenizer" => "tokenizer",
+    "xml" => "xml",
+    "xmlreader" => "xmlreader",
+    "xmlwriter" => "xmlwriter",
+    "xsl" => "xsl",
+    "zip" => "zip"
   }
 
   @doc false
   # Every Alpine package name the mapping can produce (for the test that
   # checks them against Alpine).
-  def ext_package_names, do: @ext_packages |> Map.values() |> Enum.uniq()
+  def ext_package_names(prefix \\ "php84"),
+    do: @ext_packages |> Map.values() |> Enum.uniq() |> Enum.map(&"#{prefix}-#{&1}")
 
   @doc "Ensure the toolchain for the build's stack. Returns {:ok, build} | {:error, _}."
   @spec ensure(map()) :: {:ok, map()} | {:error, term()}
   def ensure(build) do
     case Common.stack_of(build) do
       stack when stack in [:laravel, :php_plain] ->
-        with :ok <- ensure_packages(build, php_packages(build)),
-             :ok <- link_php("/usr/bin", "/usr/local/bin"),
+        dir = Common.project_dir(build)
+        pins = BuildAgent.BuildPipeline.project_pins(dir, stack)
+
+        with {:ok, prefix} <- php_prefix(dir),
+             :ok <-
+               ensure_packages(
+                 build,
+                 php_packages_for_lock(Path.join(dir, "composer.lock"), prefix)
+               ),
+             :ok <- BuildAgent.BuildPipeline.ensure_staged_tools(build, staged_pins(pins, dir)),
              :ok <- ensure_composer(build) do
           {:ok, build}
         end
@@ -108,9 +121,34 @@ defmodule BuildAgent.Profiles.Toolchain do
   `ext-*` requirement found in `composer.lock` that has a known
   mapping. Pure function (lock path in, package list out) for tests.
   """
-  @spec php_packages_for_lock(Path.t()) :: [String.t()]
-  def php_packages_for_lock(lock_path) do
-    Enum.uniq(@php_base_packages ++ php_extension_packages_for_lock(lock_path))
+  @spec php_packages_for_lock(Path.t(), String.t()) :: [String.t()]
+  def php_packages_for_lock(lock_path, prefix \\ "php84") do
+    base = [prefix | Enum.map(@php_base_suffixes, &"#{prefix}-#{&1}")]
+    Enum.uniq(base ++ php_extension_packages_for_lock(lock_path, prefix))
+  end
+
+  @doc """
+  The project's PHP version: its `.tool-versions` `php` pin, else
+  #{@default_php}.
+  """
+  @spec php_version(Path.t()) :: String.t()
+  def php_version(dir), do: OpsCenter.Runtime.Toolchain.read_pins(dir)["php"] || @default_php
+
+  @doc "Alpine's package prefix for the project's PHP (`php84` for 8.4)."
+  @spec php_prefix(Path.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def php_prefix(dir), do: dir |> php_version() |> OpsCenter.Runtime.Toolchain.php_package()
+
+  @doc false
+  def default_php, do: @default_php
+
+  @doc """
+  The pins the runtime stages for a PHP build: `php`, and `nodejs` when the
+  project has a `package.json` (the asset build runs npm).
+  """
+  @spec staged_pins(map(), Path.t()) :: map()
+  def staged_pins(pins, dir) do
+    tools = if File.exists?(Path.join(dir, "package.json")), do: ["php", "nodejs"], else: ["php"]
+    Map.take(pins, tools)
   end
 
   @doc """
@@ -120,8 +158,8 @@ defmodule BuildAgent.Profiles.Toolchain do
   gets these too (`Package.write_packages_file/3`), so build and runtime
   agree.
   """
-  @spec php_extension_packages_for_lock(Path.t()) :: [String.t()]
-  def php_extension_packages_for_lock(lock_path) do
+  @spec php_extension_packages_for_lock(Path.t(), String.t()) :: [String.t()]
+  def php_extension_packages_for_lock(lock_path, prefix \\ "php84") do
     with {:ok, json} <- File.read(lock_path),
          {:ok, %{} = lock} <- Jason.decode(json) do
       package_reqs =
@@ -138,42 +176,10 @@ defmodule BuildAgent.Profiles.Toolchain do
       |> Enum.uniq()
       |> Enum.map(&@ext_packages[&1])
       |> Enum.reject(&is_nil/1)
+      |> Enum.map(&"#{prefix}-#{&1}")
     else
       _ -> []
     end
-  end
-
-  @doc """
-  B-5157: Alpine's `php84` package installs only `php84`; the `php`
-  command comes from `php83`. Composer, `php -l` and Composer scripts run
-  `php`, so link `<link_dir>/php` to `<bin_dir>/php84` when `php84` is
-  there and no `php` is. An existing `php` is left alone.
-  """
-  @spec link_php(Path.t(), Path.t()) :: :ok | {:error, term()}
-  def link_php(bin_dir, link_dir) do
-    php84 = Path.join(bin_dir, "php84")
-    link = Path.join(link_dir, "php")
-
-    cond do
-      File.exists?(Path.join(bin_dir, "php")) ->
-        :ok
-
-      match?({:ok, _}, File.lstat(link)) ->
-        :ok
-
-      not File.exists?(php84) ->
-        :ok
-
-      true ->
-        with :ok <- File.mkdir_p(link_dir) do
-          File.ln_s(php84, link)
-        end
-    end
-  end
-
-  defp php_packages(build) do
-    lock = Path.join(Common.project_dir(build), "composer.lock")
-    php_packages_for_lock(lock)
   end
 
   defp ensure_packages(_build, []) do

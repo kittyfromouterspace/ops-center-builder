@@ -1086,10 +1086,40 @@ defmodule BuildAgent.BuildPipeline do
 
   @doc false
   # The pins and the env a build of the repo at `dir` runs under. Public for tests.
-  def project_pins(dir), do: Toolchain.read_pins(dir, @default_pins)
+  # B-5158: PHP stacks always pin php (default from Profiles.Toolchain), so
+  # ASDF_PHP_VERSION is set and the asdf `php` shim resolves; other stacks
+  # carry no php pin.
+  def project_pins(dir, stack \\ nil)
+
+  def project_pins(dir, stack) when stack in [:laravel, :php_plain] do
+    dir
+    |> project_pins(nil)
+    |> Map.put_new_lazy("php", fn -> BuildAgent.Profiles.Toolchain.php_version(dir) end)
+  end
+
+  def project_pins(dir, _stack) do
+    dir |> Toolchain.read_pins(@default_pins) |> Map.delete("php")
+  end
 
   @doc false
-  def toolchain_env(dir), do: Toolchain.env(project_pins(dir), mix_home_base: @mix_home_base)
+  def toolchain_env(dir, stack \\ nil),
+    do: Toolchain.env(project_pins(dir, stack), mix_home_base: @mix_home_base)
+
+  @doc """
+  Stage `pins` through the runtime's asdf toolchain (B-5158: PHP stacks stage
+  php, and nodejs when they build assets). Erlang/Elixir stacks use
+  `ensure_toolchain/1`.
+  """
+  def ensure_staged_tools(_build, pins) when map_size(pins) == 0, do: :ok
+
+  def ensure_staged_tools(build, pins) do
+    opts = toolchain_opts(build)
+    progress(build, :building, "==> Toolchain: #{format_pins(pins)}")
+
+    with :ok <- toolchain_step(Toolchain.ensure_asdf(opts)) do
+      toolchain_step(Toolchain.ensure_installed(pins, opts))
+    end
+  end
 
   # Install/verify the pinned rust toolchain. Rust is a first-class build
   # dependency (from-source Rustler NIFs), handled like asdf
@@ -2848,7 +2878,9 @@ defmodule BuildAgent.BuildPipeline do
     # read the agent's /proc/<pid>/environ and files. See
     # docs/design/build-sandbox.md.
     explicit = base |> Enum.map(&elem(&1, 0))
-    toolchain = toolchain_env(project_dir(build.project_slug))
+
+    toolchain =
+      toolchain_env(project_dir(build.project_slug), BuildAgent.Profiles.Common.stack_of(build))
 
     cleared =
       inherited_env_unsets(
