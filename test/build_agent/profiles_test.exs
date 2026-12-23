@@ -70,33 +70,8 @@ defmodule BuildAgent.ProfilesTest do
       assert File.dir?(Path.join(s, "bootstrap/cache"))
     end
 
-    test "composer.lock ext requirements map to apk packages, unknown exts skipped" do
-      root =
-        tmp_tree([
-          {"composer.lock",
-           Jason.encode!(%{
-             "packages" => [
-               %{"require" => %{"ext-intl" => "*", "ext-gd" => "*", "ext-unknownthing" => "*"}}
-             ]
-           })}
-        ])
-
-      pkgs = Toolchain.php_packages_for_lock(Path.join(root, "composer.lock"))
-      assert "php84-intl" in pkgs
-      assert "php84-gd" in pkgs
-      assert "php84" in pkgs
-      refute Enum.any?(pkgs, &String.contains?(&1, "unknownthing"))
-    end
-
-    test "the root's ext requirements (lock platform) map too" do
-      root =
-        tmp_tree([
-          {"composer.lock",
-           Jason.encode!(%{"packages" => [], "platform" => %{"ext-intl" => "*", "php" => "^8.4"}})}
-        ])
-
-      assert "php84-intl" in Toolchain.php_packages_for_lock(Path.join(root, "composer.lock"))
-    end
+    # The composer.lock -> Alpine package mapping and its tests live in
+    # opscenter-runtime (OpsCenter.Runtime.Toolchain.PHP, B-18).
 
     # B-5158: the PHP version comes from .tool-versions (default 8.4) and
     # picks Alpine's phpNN package set; asdf shims php (OpsCenter.Runtime).
@@ -105,23 +80,25 @@ defmodule BuildAgent.ProfilesTest do
                {:ok, "php83"}
 
       assert Toolchain.php_prefix(tmp_tree([{"composer.json", "{}"}])) == {:ok, "php84"}
+
+      # B-18: composer.json names the PHP only when it names one minor line; a
+      # range keeps the default, so a build never moves to the oldest PHP the
+      # range allows.
+      assert Toolchain.php_prefix(tmp_tree([{"composer.json", ~s({"require":{"php":"8.3.*"}})}])) ==
+               {:ok, "php83"}
+
+      assert Toolchain.php_prefix(tmp_tree([{"composer.json", ~s({"require":{"php":"^8.2"}})}])) ==
+               {:ok, "php84"}
+
+      assert Toolchain.php_prefix(
+               tmp_tree([
+                 {".tool-versions", "php 8.4\n"},
+                 {"composer.json", ~s({"require":{"php":"8.3.*"}})}
+               ])
+             ) == {:ok, "php84"}
+
       assert {:error, msg} = Toolchain.php_prefix(tmp_tree([{".tool-versions", "php latest\n"}]))
       assert msg =~ "major.minor"
-    end
-
-    test "packages follow the prefix, extensions included" do
-      root =
-        tmp_tree([
-          {"composer.lock",
-           Jason.encode!(%{
-             "packages" => [%{"require" => %{"ext-redis" => "*"}}],
-             "platform" => %{}
-           })}
-        ])
-
-      pkgs = Toolchain.php_packages_for_lock(Path.join(root, "composer.lock"), "php83")
-      assert "php83" in pkgs and "php83-pecl-redis" in pkgs and "php83-mbstring" in pkgs
-      refute Enum.any?(pkgs, &String.starts_with?(&1, "php84"))
     end
 
     test "staged tools: php always, nodejs only with a package.json" do
@@ -308,7 +285,8 @@ defmodule BuildAgent.ProfilesTest do
 
         all =
           Package.stack_packages(:laravel, prefix) ++
-            Package.stack_packages(:php_plain, prefix) ++ Toolchain.ext_package_names(prefix)
+            Package.stack_packages(:php_plain, prefix) ++
+            OpsCenter.Runtime.Toolchain.PHP.ext_package_names(prefix)
 
         assert Enum.reject(all, &(&1 in known)) == []
       end

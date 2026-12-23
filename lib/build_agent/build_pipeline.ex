@@ -1034,9 +1034,9 @@ defmodule BuildAgent.BuildPipeline do
 
     progress(build, :building, "==> Toolchain: #{format_pins(pins)}")
 
-    with :ok <- toolchain_step(Toolchain.ensure_asdf(opts)),
-         :ok <- toolchain_step(Toolchain.ensure_installed(pins, opts)),
-         :ok <- toolchain_step(Toolchain.ensure_mix_archives(pins, opts)),
+    # B-18: the runtime's one entry point (asdf, pins, Hex/rebar), shared with
+    # the coding agent.
+    with :ok <- toolchain_step(Toolchain.ensure(pins, opts)),
          :ok <- ensure_rust(build) do
       verify_build_cache(build)
     end
@@ -1059,6 +1059,9 @@ defmodule BuildAgent.BuildPipeline do
   end
 
   defp toolchain_step(:ok), do: :ok
+
+  defp toolchain_step({:error, {"asdf", version, output}}),
+    do: {:error, "toolchain: installing asdf #{version} failed: #{tail(output)}"}
 
   defp toolchain_step({:error, {tool, version, output}}),
     do: {:error, "toolchain: installing #{tool} #{version} failed: #{tail(output)}"}
@@ -1098,7 +1101,7 @@ defmodule BuildAgent.BuildPipeline do
   end
 
   def project_pins(dir, _stack) do
-    dir |> Toolchain.read_pins(@default_pins) |> Map.delete("php")
+    dir |> Toolchain.read_pins(@default_pins, package_files: true) |> Map.delete("php")
   end
 
   @doc false
@@ -1116,9 +1119,7 @@ defmodule BuildAgent.BuildPipeline do
     opts = toolchain_opts(build)
     progress(build, :building, "==> Toolchain: #{format_pins(pins)}")
 
-    with :ok <- toolchain_step(Toolchain.ensure_asdf(opts)) do
-      toolchain_step(Toolchain.ensure_installed(pins, opts))
-    end
+    toolchain_step(Toolchain.ensure(pins, opts))
   end
 
   # Install/verify the pinned rust toolchain. Rust is a first-class build

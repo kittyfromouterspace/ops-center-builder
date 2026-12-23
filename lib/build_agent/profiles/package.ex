@@ -359,7 +359,7 @@ defmodule BuildAgent.Profiles.Package do
   # can load what the app was built against.
   defp lock_extension_packages(build, dir, prefix) do
     if Common.stack_of(build) in [:laravel, :php_plain] do
-      BuildAgent.Profiles.Toolchain.php_extension_packages_for_lock(
+      OpsCenter.Runtime.Toolchain.PHP.extension_packages_for_lock(
         Path.join(dir, "composer.lock"),
         prefix
       )
