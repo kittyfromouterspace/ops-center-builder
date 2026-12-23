@@ -17,8 +17,9 @@ defmodule BuildAgent.Profiles.Package do
       by the operator's prestart; a shipped copy would carry build-host
       credentials/defaults over the bundle's).
     * nextjs — the standalone output assembled: `.next/standalone`
-      contents at the root, `.next/static` copied in, `public/` copied
-      in, plus the queue worker bundled to `dist/queue-worker.js` when
+      contents at the root, `.next/static` copied in, `public/` and the
+      repository's `bin/` (the guest start scripts) copied in, plus the
+      queue worker bundled to `dist/queue-worker.js` when
       `queue-worker.ts` exists at the repo root.
     * flask — source tree plus dependencies: `.venv` (uv path,
       shebangs rewritten to the guest path) or `_deps` (pip --target
@@ -100,6 +101,7 @@ defmodule BuildAgent.Profiles.Package do
          :ok <- Common.copy_tree!(standalone, staging, exclude_dirs: [".git"]),
          :ok <- copy_static_assets(dir, staging),
          :ok <- copy_public(dir, staging),
+         :ok <- copy_bin(dir, staging),
          :ok <- copy_prisma(dir, staging) do
       bundle_queue_worker(build, dir, staging)
     end
@@ -171,6 +173,24 @@ defmodule BuildAgent.Profiles.Package do
     if File.dir?(src) do
       Common.copy_tree!(src, dst, exclude_dirs: [".git"])
       :ok
+    else
+      :ok
+    end
+  end
+
+  # B-12: the host starts non-BEAM guests through `bin/<slug>`, `bin/migrate`
+  # and `bin/prestart` (the shim contract). The standalone tree carries only
+  # what the server imports, so the repository's `bin/` is added here, modes
+  # kept (the host runs `bin/<slug>` and `bin/prestart` only when executable).
+  # It replaces a traced copy in the standalone tree: the repository is the
+  # source.
+  defp copy_bin(dir, staging) do
+    src = Path.join(dir, "bin")
+
+    if File.dir?(src) do
+      dst = Path.join(staging, "bin")
+      File.rm_rf!(dst)
+      Common.copy_tree!(src, dst, exclude_dirs: [".git"])
     else
       :ok
     end
