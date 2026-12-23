@@ -389,6 +389,34 @@ defmodule BuildAgent.ProfilesTest do
       assert File.read!(Path.join(s, "node_modules/@prisma/client/index.js")) == "client"
     end
 
+    # B-12: the host starts non-BEAM guests through /opt/app/bin/<slug> and
+    # /opt/app/bin/migrate; the standalone tree has no bin/ of its own.
+    test "the repository's bin/ ships with the artifact, modes kept" do
+      root =
+        tmp_tree([
+          {".next/standalone/server.js", "// server"},
+          {".next/standalone/bin/app", "traced copy"},
+          {"bin/app", "#!/bin/sh\necho daemon\n"},
+          {"bin/migrate", "#!/bin/sh\necho migrate\n"}
+        ])
+
+      File.chmod!(Path.join(root, "bin/app"), 0o755)
+      File.chmod!(Path.join(root, "bin/migrate"), 0o644)
+
+      assert :ok = Package.assemble(build(:nextjs), root, staging(root))
+      s = staging(root)
+      assert File.read!(Path.join(s, "bin/app")) == "#!/bin/sh\necho daemon\n"
+      assert File.read!(Path.join(s, "bin/migrate")) == "#!/bin/sh\necho migrate\n"
+      assert Bitwise.band(File.stat!(Path.join(s, "bin/app")).mode, 0o111) != 0
+      assert Bitwise.band(File.stat!(Path.join(s, "bin/migrate")).mode, 0o111) == 0
+    end
+
+    test "an app without bin/ ships none" do
+      root = tmp_tree([{".next/standalone/server.js", "// server"}])
+      assert :ok = Package.assemble(build(:nextjs), root, staging(root))
+      refute File.exists?(Path.join(staging(root), "bin"))
+    end
+
     test "an app without Prisma ships no Prisma files" do
       root = tmp_tree([{".next/standalone/server.js", "// server"}])
       assert :ok = Package.assemble(build(:nextjs), root, staging(root))
