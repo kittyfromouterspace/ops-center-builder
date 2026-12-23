@@ -22,7 +22,7 @@ project's build needs:
 |---|---|
 | Host-daemon Erlang cookie + live distribution link | Arbitrary code on the bare-metal host (`:rpc.call`) |
 | Control-plane DB URL (`PgWriter`) | Direct writes, e.g. inserting a "ready" artifact row that the reconciler promotes |
-| Control-plane bearer (`OPS_CENTER_BUILD_TOKEN` / `INTERNAL_API_TOKEN`) | The internal build/artifact API |
+| Control-plane bearer (`OPS_CENTER_BUILD_TOKEN`, the build-worker grant) | The internal build/artifact API |
 | `HOST_DAEMON_TOKEN`, `CALLBACK_TOKEN` | Host-daemon HTTP API |
 | Every project's deploy key (`/root/.ssh/deploy_key_*`) | Read access to every project's repository |
 | `GITHUB_TOKEN` in `/root/.netrc` | Whatever scope that token has |

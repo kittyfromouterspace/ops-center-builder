@@ -40,7 +40,7 @@ on a managed VM, or `/etc/app.env`):
 | Variable | Required | Purpose |
 |---|---|---|
 | `OPS_CENTER_URL` | yes (unless discovered via the host daemon) | Control-plane base URL. Plaintext `http` is only expected on loopback or a private network; anything else logs a warning at boot. |
-| `OPS_CENTER_BUILD_TOKEN` | yes | This worker's build-worker grant for the internal API. |
+| `OPS_CENTER_BUILD_TOKEN` | yes | This worker's build-worker grant for the internal API. The shared `INTERNAL_API_TOKEN` is not read in its place. |
 | `FUSEBOX_DEFAULT_NODE` | yes | Host-daemon node name, e.g. `fusebox@10.0.0.1`. |
 | `RELEASE_COOKIE` | yes | Erlang cookie shared with the host daemon. |
 | `SERVER_NAME` | recommended | Name of the host this builder runs on (recorded as the artifact's first location). |
