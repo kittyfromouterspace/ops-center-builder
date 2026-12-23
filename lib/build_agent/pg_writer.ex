@@ -134,6 +134,25 @@ defmodule BuildAgent.PgWriter do
   end
 
   @doc """
+  B-5263: record the app's anonymisation rules (`.opscenter/anonymise.yml`
+  at the built commit) on the artifact. Separate from `upsert_artifact/1`
+  so an OpsCenter without the column still registers every build.
+  """
+  def record_anonymise_rules(attrs) when is_map(attrs) do
+    with :ok <- require_pool() do
+      run(
+        """
+        UPDATE build_artifacts a
+        SET anonymise_rules = $1, updated_at = NOW()
+        FROM projects p
+        WHERE p.id = a.project_id AND p.slug = $2 AND a.artifact_hash = $3
+        """,
+        [attrs[:anonymise_rules], attrs[:project_slug], attrs[:artifact_hash]]
+      )
+    end
+  end
+
+  @doc """
   The `source_ref` of the project's most recent **ready** artifact (B-738).
 
   This is the authoritative base for an artifact's commit range: what
