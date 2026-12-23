@@ -65,12 +65,11 @@ config :build_agent,
   # control plane through the host daemon. Plaintext http is only expected on
   # loopback or a private network (warned about at boot otherwise).
   ops_center_url: blank_to_nil.(System.get_env("OPS_CENTER_URL")),
-  # Bearer for the control plane's internal API. Prefer this worker's own
-  # build-worker grant (OPS_CENTER_BUILD_TOKEN); the shared INTERNAL_API_TOKEN
-  # is a migration fallback that the control plane can refuse on build routes.
-  internal_api_token:
-    blank_to_nil.(System.get_env("OPS_CENTER_BUILD_TOKEN")) ||
-      blank_to_nil.(System.get_env("INTERNAL_API_TOKEN")),
+  # Bearer for the control plane's internal API: this worker's own
+  # build-worker grant. There is no fallback to the shared INTERNAL_API_TOKEN;
+  # the control plane refuses the shared bearer on build routes. Unset: calls
+  # to the control plane are skipped with a warning.
+  internal_api_token: blank_to_nil.(System.get_env("OPS_CENTER_BUILD_TOKEN")),
   # GitHub organisation whose private repositories are routed to per-repo
   # deploy keys (DEPLOY_KEY_<SLUG>). Unset: no insteadOf rewrites.
   github_org: blank_to_nil.(System.get_env("GITHUB_ORG")),
