@@ -86,7 +86,7 @@ defmodule BuildAgent.OpsCenterClientTest do
       assert :ok = OpsCenterClient.register(%{project_slug: "p"})
     end
 
-    test "missing INTERNAL_API_TOKEN logs warning and returns :ok", %{bypass: bypass} do
+    test "missing OPS_CENTER_BUILD_TOKEN logs warning and returns :ok", %{bypass: bypass} do
       Bypass.down(bypass)
       Application.delete_env(:build_agent, :internal_api_token)
 

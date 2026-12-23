@@ -13,8 +13,9 @@ defmodule BuildAgent.OpsCenterClient do
   Config keys (`Application.get_env(:build_agent, …)`):
     * `:ops_center_url` — base URL, e.g. `https://ops.example.com` or the
       control plane's private-network address. Required: there is no default.
-    * `:internal_api_token` — bearer token shared with OpsCenter
-      (`INTERNAL_API_TOKEN` env on both sides).
+    * `:internal_api_token` — this worker's build-worker grant
+      (`OPS_CENTER_BUILD_TOKEN`). The shared `INTERNAL_API_TOKEN` is not
+      used: OpsCenter refuses it on build routes.
 
   Endpoints driven (all under `/api/internal/artifacts`):
     * `POST /`                    — `register/1`         (create or upsert row)
@@ -150,7 +151,7 @@ defmodule BuildAgent.OpsCenterClient do
 
     case headers() do
       {:error, :no_token} ->
-        Logger.warning("OpsCenterClient.claim_next_build skipped: no INTERNAL_API_TOKEN")
+        Logger.warning("OpsCenterClient.claim_next_build skipped: no OPS_CENTER_BUILD_TOKEN")
         :error
 
       {:ok, hdrs} ->
@@ -286,7 +287,7 @@ defmodule BuildAgent.OpsCenterClient do
 
     case headers() do
       {:error, :no_token} ->
-        Logger.warning("OpsCenterClient.#{label} skipped: no INTERNAL_API_TOKEN configured")
+        Logger.warning("OpsCenterClient.#{label} skipped: no OPS_CENTER_BUILD_TOKEN configured")
         :ok
 
       {:ok, hdrs} ->
