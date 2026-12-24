@@ -86,6 +86,30 @@ defmodule BuildAgent.PgWriter do
   end
 
   @doc """
+  B-43: record the build's normalised `.opscenter/cron.yml` on the artifact
+  (NULL when the commit has none). Always written for the build, so a rebuild
+  of the same hash from a commit without the file clears it.
+  """
+  def record_cron_file(attrs) when is_map(attrs) do
+    with :ok <- require_pool() do
+      run(
+        """
+        UPDATE build_artifacts a
+        SET cron_file = $1::jsonb, updated_at = NOW()
+        FROM projects p
+        WHERE p.id = a.project_id AND p.slug = $2 AND a.artifact_hash = $3
+        """,
+        [
+          # Postgrex encodes the map as jsonb itself.
+          attrs[:cron_file],
+          attrs[:project_slug],
+          attrs[:artifact_hash]
+        ]
+      )
+    end
+  end
+
+  @doc """
   B-4874: record the signed release tag an artifact was built from, and the
   fingerprint of the key that signed it. Separate from `upsert_artifact/1` so
   an OpsCenter without these columns still registers every other build.

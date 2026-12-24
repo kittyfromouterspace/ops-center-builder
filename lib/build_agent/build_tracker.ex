@@ -49,6 +49,8 @@ defmodule BuildAgent.BuildTracker do
     :verify_tag,
     :allowed_signers,
     :tag_signer,
+    # B-43: normalised .opscenter/cron.yml (nil = none)
+    :cron_file,
     memory: 512,
     cpu: 1,
     disk_size_mb: 512,

@@ -58,7 +58,10 @@ defmodule BuildAgent.BuildPipeline do
   # Base for the per-Elixir MIX_HOMEs (`Toolchain.mix_home/2`): on the sidecar.
   @mix_home_base "#{@build_root}/.mix"
 
-  @build_steps ~w(clone toolchain cache_heal deps compile preflight assets clean_symlinks release verify_release tarball image_bake beam_tarball cleanup)
+  @build_steps ~w(clone cron_file toolchain cache_heal deps compile preflight assets clean_symlinks release verify_release tarball image_bake beam_tarball cleanup)
+
+  @doc "The pipeline's step names, in order (telemetry and tests)."
+  def build_steps, do: @build_steps
 
   @doc "Run the full build pipeline for the given build ID."
   def run(build_id) do
@@ -69,6 +72,8 @@ defmodule BuildAgent.BuildPipeline do
          _ = push_telemetry(build, "build", "pipeline_started", %{steps: @build_steps}),
          {:ok, build} <- step(build, "clone", &clone_or_pull/1),
          {:ok, build} <- maybe_verify_source_step(build),
+         {:ok, build} <-
+           step(build, "cron_file", &cron_file_step(&1, project_dir(&1.project_slug))),
          {:ok, build} <- step(build, "toolchain", &profile_toolchain_step/1),
          {:ok, build} <- step(build, "cache_heal", &heal_truncated_build_cache/1),
          {:ok, build} <- step(build, "deps", &deps_step/1),
@@ -131,6 +136,37 @@ defmodule BuildAgent.BuildPipeline do
   end
 
   def verify_source(build, _dir), do: {:ok, build}
+
+  @doc """
+  B-43: metadata read from the checkout that rides on the artifact
+  registration: the normalised `.opscenter/cron.yml` (nil = the commit has
+  none). The key is always present, so OpsCenter records "no file" too.
+  """
+  def artifact_metadata(build), do: %{cron_file: Map.get(build, :cron_file)}
+
+  @doc """
+  B-43: reads and validates `.opscenter/cron.yml` from the checkout, before
+  any of the app's own code runs. The normalised file (nil when there is none)
+  rides on the build to the artifact registration; an invalid file fails the
+  build.
+  """
+  def cron_file_step(build, dir) do
+    case BuildAgent.CronFile.read(dir) do
+      {:ok, file} ->
+        if file,
+          do:
+            progress(
+              build,
+              :building,
+              "==> #{BuildAgent.CronFile.path()}: #{length(file["jobs"])} cron(s)"
+            )
+
+        BuildTracker.update_build(build.id, %{cron_file: file})
+
+      {:error, msg} ->
+        {:error, msg}
+    end
+  end
 
   defp format_tag_error({:git_failed, out}), do: "git failed: #{out}"
   defp format_tag_error(reason), do: to_string(reason)
@@ -677,6 +713,7 @@ defmodule BuildAgent.BuildPipeline do
         release_tag: build.tag_signer && build.verify_tag,
         release_tag_signer: build.tag_signer
       }
+      |> Map.merge(artifact_metadata(build))
       # Register on the BUILD HOST's fusebox (where mix release just wrote the
       # tarball — `fusebox_node` is the build-host default, and build_server_name
       # above is the build host), NOT the project's primary DEPLOY target. Using
