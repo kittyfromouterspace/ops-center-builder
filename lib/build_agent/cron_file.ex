@@ -20,17 +20,33 @@ defmodule BuildAgent.CronFile do
           timeout: 60s               # seconds, or "<n>s", "<n>m", "<n>h"
           secret_env: CRON_SECRET    # the project's binding holding the trigger secret
 
-  `paused` is operator state and is refused in the file. Kinds other than
-  `http` are refused until this builder version supports them. Time zones are
+  B-55: a job names its kind by the one block it carries: `http`,
+  `command: [argv...]` (never a shell string) or `checkin: { grace: 30m }`.
+  An explicit `kind:` must agree with it. `alert_on_skip` (boolean) is
+  allowed on every kind; keys that mean nothing for a kind are refused.
+
+  `paused` is operator state and is refused in the file. Time zones are
   checked for shape only (there is no time zone database here); OpsCenter
   re-validates every entry when it syncs and shows a refused one on /drift.
   """
 
   @path ".opscenter/cron.yml"
   @top_keys ~w(timezone jobs)
-  @job_keys ~w(name schedule timezone http timeout secret_env auth_header overlap catch_up catch_up_window retry public)
+  @job_keys ~w(name schedule timezone kind http command checkin timeout secret_env auth_header overlap catch_up
+               catch_up_window retry public alert_on_skip)
   @http_keys ~w(path method)
-  @unsupported_kinds ~w(command checkin)
+  @checkin_keys ~w(grace)
+  @kinds ~w(http command checkin)
+
+  # Keys a kind has no use for: refused, not ignored (B-55).
+  @not_for %{
+    "command" => ~w(secret_env auth_header public),
+    "checkin" => ~w(secret_env auth_header public timeout retry)
+  }
+
+  # Core's CronKind.argv/1; the host agent checks the same again.
+  @max_args 32
+  @max_arg_bytes 1024
 
   @aliases ~w(@yearly @annually @monthly @weekly @daily @midnight @hourly)
   @months ~w(JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC)
@@ -104,12 +120,13 @@ defmodule BuildAgent.CronFile do
   defp job(j, default_tz) do
     label = "job #{inspect(Map.get(j, "name", "(unnamed)"))}"
 
-    with :ok <- unsupported_kind(j, label),
-         :ok <- known_keys(j, @job_keys, label),
+    with :ok <- known_keys(j, @job_keys, label),
+         {:ok, kind} <- kind(j, label),
+         :ok <- fits_kind(j, kind, label),
          {:ok, name} <- name(Map.get(j, "name"), label),
          {:ok, schedule} <- schedule(Map.get(j, "schedule"), label),
          {:ok, tz} <- timezone(Map.get(j, "timezone", default_tz), label),
-         {:ok, http} <- http(Map.get(j, "http"), label),
+         {:ok, target} <- target(kind, Map.get(j, kind), label),
          {:ok, optional} <- optional(j, label) do
       {:ok,
        Map.merge(
@@ -117,23 +134,89 @@ defmodule BuildAgent.CronFile do
            "name" => name,
            "schedule" => schedule,
            "timezone" => tz,
-           "kind" => "http"
+           "kind" => kind
          },
-         Map.merge(http, optional)
+         Map.merge(target, optional)
        )}
     end
   end
 
-  defp unsupported_kind(j, label) do
-    case Enum.find(@unsupported_kinds, &Map.has_key?(j, &1)) do
-      nil ->
-        :ok
+  defp kind(j, label) do
+    case Enum.filter(@kinds, &Map.has_key?(j, &1)) do
+      [kind] ->
+        case Map.get(j, "kind", kind) do
+          ^kind -> {:ok, kind}
+          other -> {:error, "#{label}: kind #{inspect(other)} does not match its `#{kind}` block"}
+        end
 
-      kind ->
+      [] ->
         {:error,
-         "#{label}: kind `#{kind}` is not supported by this builder version (only `http`)"}
+         "#{label}: needs one of `http: { path: ... }`, `command: [argv...]` or `checkin: {}`"}
+
+      _ ->
+        {:error, "#{label}: needs exactly one of `http`, `command` or `checkin`"}
     end
   end
+
+  defp fits_kind(j, kind, label) do
+    case Enum.filter(Map.get(@not_for, kind, []), &Map.has_key?(j, &1)) do
+      [] -> :ok
+      keys -> {:error, "#{label}: #{Enum.join(keys, ", ")} is not for a #{kind} cron"}
+    end
+  end
+
+  defp target("http", h, label), do: http(h, label)
+  defp target("command", argv, label), do: command(argv, label)
+  defp target("checkin", c, label), do: checkin(c, label)
+
+  defp command(argv, label) when is_list(argv) and argv != [] and length(argv) <= @max_args do
+    cond do
+      not Enum.all?(argv, &is_binary/1) ->
+        {:error, "#{label}: every command item must be a string (quote numbers, e.g. \"5\")"}
+
+      Enum.any?(argv, &String.contains?(&1, "'")) ->
+        {:error, "#{label}: a command item may not contain a single quote"}
+
+      not Enum.all?(argv, &arg?/1) ->
+        {:error,
+         "#{label}: every command item must be 1 to #{@max_arg_bytes} bytes without control characters"}
+
+      true ->
+        {:ok, %{"command" => argv}}
+    end
+  end
+
+  defp command(_, label),
+    do:
+      {:error,
+       "#{label}: command must be a list of 1 to #{@max_args} strings (argv, never a shell string)"}
+
+  defp arg?(a),
+    do:
+      byte_size(a) in 1..@max_arg_bytes and String.valid?(a) and
+        not Regex.match?(~r/[\x00-\x1f\x7f]/u, a)
+
+  defp checkin(c, label) when is_map(c) do
+    with :ok <- known_keys(c, @checkin_keys, "#{label} checkin") do
+      case Map.fetch(c, "grace") do
+        :error ->
+          {:ok, %{}}
+
+        {:ok, v} ->
+          case duration(v, 60, 86_400) do
+            {:ok, secs} -> {:ok, %{"grace_s" => secs}}
+            {:error, why} -> {:error, "#{label}: checkin grace #{why}"}
+          end
+      end
+    end
+  end
+
+  defp checkin(nil, label), do: checkin(%{}, label)
+
+  defp checkin(_, label),
+    do:
+      {:error,
+       "#{label}: `checkin` must be a map, e.g. `checkin: { grace: 30m }` or `checkin: {}`"}
 
   defp known_keys(map, allowed, label) do
     case map |> Map.keys() |> Enum.reject(&(&1 in allowed)) do
@@ -201,7 +284,8 @@ defmodule BuildAgent.CronFile do
       {"overlap", "overlap", &one_of(&1, ~w(skip allow))},
       {"catch_up", "catch_up", &one_of(&1, ~w(none latest))},
       {"retry", "retry", &boolean/1},
-      {"public", "public", &boolean/1}
+      {"public", "public", &boolean/1},
+      {"alert_on_skip", "alert_on_skip", &boolean/1}
     ]
     |> Enum.reduce_while({:ok, %{}}, fn {key, out, check}, {:ok, acc} ->
       case Map.fetch(j, key) do

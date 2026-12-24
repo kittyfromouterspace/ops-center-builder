@@ -45,3 +45,14 @@ on /drift, so a newer builder can't half-apply.
 
 Builder `cron_file_test.exs`; core `file_sync` tests for a command and a
 check-in entry, and that kind changes in the file update the row.
+
+## Decisions during the build
+
+- The kind comes from the block, as B-43 reserved `command` and `checkin`
+  for it. The ticket's `kind:` key is accepted but only as a check that
+  agrees with the block, so a file has one way to say it.
+- A command item that YAML reads as a number (`[sleep, 5]`) is refused with
+  a hint to quote it, rather than converted: what runs should be what the
+  file says.
+- `grace` is a duration like `timeout` (`30m`), 60 s to 24 h as in core,
+  and lives inside `checkin:` because it only means something there.
