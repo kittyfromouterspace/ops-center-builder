@@ -55,6 +55,13 @@ on a managed VM, or `/etc/app.env`):
 Child builds receive an allowlisted environment: the agent's own tokens,
 keys, cookies and database URLs are not inherited.
 
+Next.js builds also get the project's plain config keys named
+`NEXT_PUBLIC_*` (string or number values; e.g. `NEXT_PUBLIC_EXAMPLE_KEY`),
+because Next.js inlines them into the browser bundle at build time. They are
+public by definition. A build fails, naming the key, when such a key is not a
+valid env var name, when its value is not a string or number, or when a build
+secret carries the prefix (it would ship to every browser).
+
 ## Local development
 
 ```sh

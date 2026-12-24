@@ -412,34 +412,115 @@ defmodule BuildAgent.ProfilesTest do
       assert "--outfile=/out/dist/queue-worker.js" in args
     end
 
-    # B-12: Next.js inlines NEXT_PUBLIC_* at build time; the project's plain
-    # config is the only place a value can come from.
+    # B-12/B-6: Next.js inlines NEXT_PUBLIC_* at build time; the project's
+    # plain config is the only place a value can come from.
     test "npm run build gets the project's NEXT_PUBLIC_* config and nothing else" do
       b =
         build(:nextjs, %{
-          "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY" => "pk_test_x",
-          "NEXT_PUBLIC_APP_URL" => "https://app.example",
+          "NEXT_PUBLIC_EXAMPLE_KEY" => "pk_test_example",
+          "NEXT_PUBLIC_APP_URL" => "https://app.example.test",
           "NEXT_PUBLIC_EMPTY" => "",
-          "NEXT_PUBLIC_NOT_A_STRING" => 3,
+          "NEXT_PUBLIC_PORT" => 3000,
+          "NEXT_PUBLIC_RATIO" => 1.5,
           "db_engine" => "mysql",
-          "STRIPE_SECRET_KEY" => "never"
+          "EXAMPLE_SECRET_KEY" => "never",
+          "next_public_lower" => "never"
         })
 
-      env = BuildAgent.Profiles.Assets.nextjs_build_env(b)
-      assert env["NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY"] == "pk_test_x"
-      assert env["NEXT_PUBLIC_APP_URL"] == "https://app.example"
+      assert {:ok, env} = BuildAgent.Profiles.Assets.nextjs_build_env(b)
+      assert env["NEXT_PUBLIC_EXAMPLE_KEY"] == "pk_test_example"
+      assert env["NEXT_PUBLIC_APP_URL"] == "https://app.example.test"
       assert env["NEXT_PUBLIC_EMPTY"] == ""
-      refute Map.has_key?(env, "NEXT_PUBLIC_NOT_A_STRING")
+      assert env["NEXT_PUBLIC_PORT"] == "3000"
+      assert env["NEXT_PUBLIC_RATIO"] == "1.5"
       refute Map.has_key?(env, "db_engine")
-      refute Map.has_key?(env, "STRIPE_SECRET_KEY")
+      refute Map.has_key?(env, "EXAMPLE_SECRET_KEY")
+      refute Map.has_key?(env, "next_public_lower")
       assert env["SKIP_ENV_VALIDATION"] == "true"
       assert env["NEXT_TELEMETRY_DISABLED"] == "1"
       assert env["NODE_OPTIONS"] =~ "--max-old-space-size=4096"
     end
 
-    test "a NEXT_PUBLIC_ key cannot override the build's own settings" do
-      env = BuildAgent.Profiles.Assets.nextjs_build_env(build(:nextjs, %{"NODE_OPTIONS" => "x"}))
+    test "a config key cannot override the build's own settings" do
+      b =
+        build(:nextjs, %{
+          "NODE_OPTIONS" => "x",
+          "NEXT_TELEMETRY_DISABLED" => "0",
+          "SKIP_ENV_VALIDATION" => "false"
+        })
+
+      assert {:ok, env} = BuildAgent.Profiles.Assets.nextjs_build_env(b)
       assert env["NODE_OPTIONS"] =~ "--max-old-space-size"
+      assert env["NEXT_TELEMETRY_DISABLED"] == "1"
+      assert env["SKIP_ENV_VALIDATION"] == "true"
+    end
+
+    test "a NEXT_PUBLIC_ key with an unsafe name fails the build, naming the key" do
+      for key <- ["NEXT_PUBLIC_", "NEXT_PUBLIC_BAD-NAME", "NEXT_PUBLIC_A B", "NEXT_PUBLIC_X\n"] do
+        b = build(:nextjs, %{key => "public_example_value"})
+        assert {:error, msg} = BuildAgent.Profiles.Assets.nextjs_build_env(b)
+        assert msg =~ inspect(key)
+        refute msg =~ "public_example_value"
+      end
+    end
+
+    test "a NEXT_PUBLIC_ value that is not a string or number fails the build, naming the key" do
+      for value <- [%{"a" => "example_inner"}, ["example_inner"], true, nil] do
+        b = build(:nextjs, %{"NEXT_PUBLIC_EXAMPLE_KEY" => value})
+        assert {:error, msg} = BuildAgent.Profiles.Assets.nextjs_build_env(b)
+        assert msg =~ "NEXT_PUBLIC_EXAMPLE_KEY"
+        assert msg =~ "string or number"
+        refute msg =~ "example_inner"
+      end
+    end
+
+    # B-6: build secrets are in every build command's env, npm run build
+    # included, so a NEXT_PUBLIC_ secret would be inlined into the bundle.
+    test "a NEXT_PUBLIC_ build secret fails the build, naming the key and never the value" do
+      for secrets <- [
+            %{"NEXT_PUBLIC_EXAMPLE_KEY" => "sk_example_secret_value"},
+            %{NEXT_PUBLIC_EXAMPLE_KEY: "sk_example_secret_value"}
+          ] do
+        b =
+          :nextjs
+          |> build(%{"NEXT_PUBLIC_EXAMPLE_KEY" => "pk_example_public"})
+          |> Map.put(:secrets, secrets)
+
+        assert {:error, msg} = BuildAgent.Profiles.Assets.nextjs_build_env(b)
+        assert msg =~ "NEXT_PUBLIC_EXAMPLE_KEY"
+        assert msg =~ "browser bundle"
+        refute msg =~ "sk_example_secret_value"
+        refute msg =~ "pk_example_public"
+      end
+
+      b = Map.put(build(:nextjs), :secrets, %{"NEXT_PUBLIC_ONLY_SECRET" => "sk_example"})
+      assert {:error, msg} = BuildAgent.Profiles.Assets.nextjs_build_env(b)
+      assert msg =~ "NEXT_PUBLIC_ONLY_SECRET"
+      refute msg =~ "sk_example"
+    end
+
+    test "a build secret without the prefix does not block the build" do
+      b =
+        :nextjs
+        |> build(%{"NEXT_PUBLIC_EXAMPLE_KEY" => "pk_example"})
+        |> Map.put(:secrets, %{"GITHUB_TOKEN" => "example_token"})
+
+      assert {:ok, env} = BuildAgent.Profiles.Assets.nextjs_build_env(b)
+      refute Map.has_key?(env, "GITHUB_TOKEN")
+    end
+
+    test "Assets.run fails a nextjs build on a bad public env before touching the tree" do
+      b =
+        :nextjs
+        |> build(%{})
+        |> Map.merge(%{
+          project_slug: "example_app_b6_#{System.unique_integer([:positive])}",
+          secrets: %{"NEXT_PUBLIC_EXAMPLE_KEY" => "sk_example"}
+        })
+
+      assert {:error, msg} = BuildAgent.Profiles.Assets.run(b)
+      assert msg =~ "NEXT_PUBLIC_EXAMPLE_KEY"
+      refute msg =~ "sk_example"
     end
   end
 
