@@ -124,33 +124,34 @@ defmodule BuildAgent.BuildPipelineTest do
     test "routes every URL shape a mix dep can name a private repo with" do
       config = BuildPipeline.git_insteadof_config(["shared_lib"], @org)
 
-      assert config =~ ~s([url "git@github-shared_lib:example-org/shared_lib"])
+      assert config =~ ~s([url "git@github-shared_lib:example-org/shared_lib.git"])
 
-      # `github: "org/name"` — mix resolves this to the https URL.
-      assert config =~ "\tinsteadOf = https://github.com/example-org/shared_lib\n"
+      # `github: "org/name"`: mix resolves this to the https URL with .git.
+      assert config =~ "\tinsteadOf = https://github.com/example-org/shared_lib.git\n"
 
       # `git: "git@github.com:org/name.git"`. Unrouted, this reaches literal
       # github.com, where no identity is configured, and fails with
       # Permission denied (publickey). A deploy key cannot be shared across
       # repos ("key is already in use"), so the dep's own key is the only way in.
-      assert config =~ "\tinsteadOf = git@github.com:example-org/shared_lib\n"
+      assert config =~ "\tinsteadOf = git@github.com:example-org/shared_lib.git\n"
 
       # ssh:// spelling of the same thing.
-      assert config =~ "\tinsteadOf = ssh://git@github.com/example-org/shared_lib\n"
+      assert config =~ "\tinsteadOf = ssh://git@github.com/example-org/shared_lib.git\n"
     end
 
-    test "the .git suffix still matches — insteadOf is a prefix rewrite" do
+    test "B-5: rules carry .git so they cannot catch a longer repo name" do
       config = BuildPipeline.git_insteadof_config(["shared_lib"], @org)
 
-      assert config =~ "insteadOf = git@github.com:example-org/shared_lib\n"
-      refute config =~ "insteadOf = git@github.com:example-org/shared_lib.git"
+      # git matches insteadOf by prefix: a bare `.../shared_lib` would also
+      # rewrite `.../shared_lib_extra.git` to this repo's key.
+      refute config =~ ~r/insteadOf = [^\n]*shared_lib\n/
     end
 
     test "emits one section per deploy key present, and nothing for none" do
       config = BuildPipeline.git_insteadof_config(["app_a", "shared_lib"], @org)
 
-      assert config =~ ~s([url "git@github-app_a:example-org/app_a"])
-      assert config =~ ~s([url "git@github-shared_lib:example-org/shared_lib"])
+      assert config =~ ~s([url "git@github-app_a:example-org/app_a.git"])
+      assert config =~ ~s([url "git@github-shared_lib:example-org/shared_lib.git"])
       assert length(String.split(config, "[url ")) == 3
 
       assert BuildPipeline.git_insteadof_config([], @org) == ""
