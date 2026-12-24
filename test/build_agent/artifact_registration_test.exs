@@ -249,6 +249,38 @@ defmodule BuildAgent.ArtifactRegistrationTest do
       end
     end
 
+    test "B-5263: the anonymisation rules reach the create call", %{
+      bypass: bypass,
+      artifact_root: root
+    } do
+      src = tmp_source("rules")
+      rules = "version: 1\ntables:\n  sessions: truncate_table\n"
+      test_pid = self()
+
+      Bypass.expect(bypass, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+
+        if conn.request_path == "/api/internal/artifacts" do
+          send(test_pid, {:create_body, Jason.decode!(raw)})
+        end
+
+        Plug.Conn.resp(conn, 200, Jason.encode!(%{status: "ok"}))
+      end)
+
+      FakeControlPlaneClient.set_response(local_register_stub(root))
+
+      assert {:ok, _hash} =
+               ArtifactRegistration.register_successful_build(%{
+                 project_slug: "demo_site",
+                 source_path: src,
+                 build_server_name: "node-a",
+                 anonymise_rules: rules
+               })
+
+      assert_received {:create_body, %{"anonymise_rules" => ^rules}}
+      File.rm!(src)
+    end
+
     test "additional_servers triggers extra present_on calls", %{
       bypass: bypass,
       artifact_root: root

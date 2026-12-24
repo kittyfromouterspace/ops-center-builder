@@ -58,6 +58,23 @@ defmodule BuildAgent.OpsCenterClientTest do
                })
     end
 
+    test "B-5263: sends the app's anonymisation rules", %{bypass: bypass} do
+      rules = "version: 1\ntables:\n  sessions: truncate_table\n"
+
+      Bypass.expect_once(bypass, "POST", "/api/internal/artifacts", fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        assert Jason.decode!(raw)["anonymise_rules"] == rules
+        Plug.Conn.resp(conn, 200, Jason.encode!(%{status: "ok", artifact_id: "id-2"}))
+      end)
+
+      assert {:ok, _} =
+               OpsCenterClient.register(%{
+                 project_slug: "ops_center",
+                 artifact_hash: "deadbeef2",
+                 anonymise_rules: rules
+               })
+    end
+
     test "returns :ok and logs on idempotent already_existed response", %{bypass: bypass} do
       Bypass.expect_once(bypass, "POST", "/api/internal/artifacts", fn conn ->
         body = %{

@@ -68,6 +68,7 @@ defmodule BuildAgent.OpsCenterClient do
       :ok ->
         case BuildAgent.PgWriter.upsert_artifact(attrs) do
           :ok ->
+            record_anonymise_rules(attrs)
             record_release_tag(attrs)
             record_cron_file(attrs)
 
@@ -623,6 +624,25 @@ defmodule BuildAgent.OpsCenterClient do
 
   defp record_cron_file(_attrs), do: :ok
 
+  # B-5263: like the release tag, a separate update, so an OpsCenter without
+  # the column still registers every build. Missing rules only mean the
+  # coverage check says "no rules", which blocks a refresh: safe.
+  defp record_anonymise_rules(%{anonymise_rules: rules} = attrs) when is_binary(rules) do
+    case BuildAgent.PgWriter.record_anonymise_rules(attrs) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "OpsCenterClient: anonymisation rules not recorded on the artifact: #{inspect(reason)}"
+        )
+
+        :ok
+    end
+  end
+
+  defp record_anonymise_rules(_attrs), do: :ok
+
   defp build_register_body(attrs) do
     %{
       "project_slug" => fetch!(attrs, :project_slug),
@@ -646,6 +666,8 @@ defmodule BuildAgent.OpsCenterClient do
     |> maybe_put("build_started_at", attrs[:build_started_at])
     |> maybe_put("build_finished_at", attrs[:build_finished_at])
     |> maybe_put("build_log_excerpt", attrs[:build_log_excerpt])
+    # B-5263: the app's .opscenter/anonymise.yml at the built commit.
+    |> maybe_put("anonymise_rules", attrs[:anonymise_rules])
     |> put_cron_file(attrs)
   end
 

@@ -115,6 +115,8 @@ defmodule BuildAgent.ArtifactRegistration do
           # B-4874: the signed release tag this was built from, if verified.
           release_tag: opts[:release_tag],
           release_tag_signer: opts[:release_tag_signer],
+          # B-5263: the app's .opscenter/anonymise.yml at this commit.
+          anonymise_rules: opts[:anonymise_rules],
           size_bytes: size_bytes,
           status: "building",
           build_started_at: encode_dt(opts[:build_started_at]),

@@ -711,7 +711,9 @@ defmodule BuildAgent.BuildPipeline do
         artifact_kind: artifact_kind_for(Keyword.get(register_opts, :extension)),
         # B-4874: set only when verify_source accepted the tag.
         release_tag: build.tag_signer && build.verify_tag,
-        release_tag_signer: build.tag_signer
+        release_tag_signer: build.tag_signer,
+        # B-5263: the app's anonymisation rules at this commit (nil: none).
+        anonymise_rules: read_anonymise_rules(build, resolved_source_ref)
       }
       |> Map.merge(artifact_metadata(build))
       # Register on the BUILD HOST's fusebox (where mix release just wrote the
@@ -1598,6 +1600,21 @@ defmodule BuildAgent.BuildPipeline do
   #
   # Wrapped so a failure in attribution bookkeeping can never fail a build:
   # the range is metadata about the deploy, not part of producing it.
+  # B-5263: metadata, like the commit range: never fails a build.
+  defp read_anonymise_rules(build, source_ref) do
+    case BuildAgent.AnonymiseRules.read(project_dir(build.project_slug), source_ref) do
+      {:ok, text} ->
+        text
+
+      :none ->
+        nil
+
+      {:error, reason} ->
+        Logger.warning("B-5263: .opscenter/anonymise.yml not reported: #{inspect(reason)}")
+        nil
+    end
+  end
+
   defp resolve_commit_range(build, source_ref) do
     BuildAgent.CommitRange.resolve(project_dir(build.project_slug), source_ref,
       previous_ready_sha: BuildAgent.PgWriter.previous_ready_source_ref(build.project_slug),
