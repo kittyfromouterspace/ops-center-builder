@@ -69,6 +69,7 @@ defmodule BuildAgent.OpsCenterClient do
         case BuildAgent.PgWriter.upsert_artifact(attrs) do
           :ok ->
             record_release_tag(attrs)
+            record_cron_file(attrs)
 
           {:error, _reason} ->
             body = build_register_body(attrs)
@@ -604,6 +605,24 @@ defmodule BuildAgent.OpsCenterClient do
 
   defp record_release_tag(_attrs), do: :ok
 
+  # B-43: separate statement, like the release tag, so an OpsCenter without
+  # the column still registers the build.
+  defp record_cron_file(%{cron_file: _} = attrs) do
+    case BuildAgent.PgWriter.record_cron_file(attrs) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "OpsCenterClient: cron file not recorded on the artifact: #{inspect(reason)}"
+        )
+
+        :ok
+    end
+  end
+
+  defp record_cron_file(_attrs), do: :ok
+
   defp build_register_body(attrs) do
     %{
       "project_slug" => fetch!(attrs, :project_slug),
@@ -627,6 +646,16 @@ defmodule BuildAgent.OpsCenterClient do
     |> maybe_put("build_started_at", attrs[:build_started_at])
     |> maybe_put("build_finished_at", attrs[:build_finished_at])
     |> maybe_put("build_log_excerpt", attrs[:build_log_excerpt])
+    |> put_cron_file(attrs)
+  end
+
+  # B-43: a builder that read the checkout always sends the key, null when the
+  # commit has no .opscenter/cron.yml, so OpsCenter can tell "no file" from an
+  # older caller that never looked.
+  defp put_cron_file(body, attrs) do
+    if Map.has_key?(attrs, :cron_file),
+      do: Map.put(body, "cron_file", attrs[:cron_file]),
+      else: body
   end
 
   defp maybe_put(map, _key, nil), do: map

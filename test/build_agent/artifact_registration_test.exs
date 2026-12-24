@@ -212,6 +212,43 @@ defmodule BuildAgent.ArtifactRegistrationTest do
       File.rm!(src)
     end
 
+    # B-43: the build's normalised .opscenter/cron.yml reaches the create call,
+    # and "no file" (nil) is sent explicitly.
+    test "carries cron_file to the create call, nil included", %{
+      bypass: bypass,
+      artifact_root: root
+    } do
+      test_pid = self()
+
+      Bypass.expect(bypass, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+
+        if conn.request_path == "/api/internal/artifacts",
+          do: send(test_pid, {:create, Jason.decode!(raw)})
+
+        Plug.Conn.resp(conn, 200, Jason.encode!(%{status: "ok"}))
+      end)
+
+      FakeControlPlaneClient.set_response(local_register_stub(root))
+      file = %{"version" => 1, "jobs" => [%{"name" => "cleanup"}]}
+
+      for cron_file <- [file, nil] do
+        src = tmp_source("cron-#{inspect(cron_file)}")
+
+        assert {:ok, _} =
+                 ArtifactRegistration.register_successful_build(%{
+                   project_slug: "demo_site",
+                   source_path: src,
+                   build_server_name: "node-a",
+                   cron_file: cron_file
+                 })
+
+        assert_receive {:create, body}
+        assert Map.has_key?(body, "cron_file")
+        assert body["cron_file"] == cron_file
+      end
+    end
+
     test "additional_servers triggers extra present_on calls", %{
       bypass: bypass,
       artifact_root: root

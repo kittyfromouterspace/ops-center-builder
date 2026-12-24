@@ -100,7 +100,7 @@ defmodule BuildAgent.ArtifactRegistration do
           %{slug: project_slug, hash: hash, outcome: :ok}
         )
 
-        OpsCenterClient.register(%{
+        %{
           project_slug: project_slug,
           artifact_hash: hash,
           artifact_kind: opts[:artifact_kind],
@@ -119,7 +119,10 @@ defmodule BuildAgent.ArtifactRegistration do
           status: "building",
           build_started_at: encode_dt(opts[:build_started_at]),
           build_finished_at: encode_dt(opts[:build_finished_at])
-        })
+        }
+        # B-43: keep "no cron file" (nil) distinct from a caller that never read one.
+        |> Map.merge(Map.take(opts, [:cron_file]))
+        |> OpsCenterClient.register()
 
         # B-005: emit [:build_agent, :deploy, :step] for OpsCenter registration.
         :telemetry.execute(
