@@ -55,4 +55,17 @@ defmodule BuildAgent.CloneUrlTest do
     opts = Keyword.put(ctx.opts, :env, %{})
     assert BuildPipeline.clone_url(ctx.build, opts) == "git@github.com:org/app.git"
   end
+
+  # B-5: the https shape used to rely on the global prefix rewrite.
+  for repo_url <- [
+        "https://github.com/org/app.git",
+        "https://github.com/org/app",
+        "ssh://git@github.com/org/app.git",
+        "git@github.com:org/app"
+      ] do
+    test "B-5: #{repo_url} with a key clones through the alias", ctx do
+      build = %{ctx.build | repo_url: unquote(repo_url)}
+      assert BuildPipeline.clone_url(build, ctx.opts) == "git@github-app:org/app.git"
+    end
+  end
 end

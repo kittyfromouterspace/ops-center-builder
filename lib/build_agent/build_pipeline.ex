@@ -1051,14 +1051,27 @@ defmodule BuildAgent.BuildPipeline do
   end
 
   @doc """
-  `git@github.com:org/repo.git` (or a URL already carrying any
-  `github-<name>` alias) → `git@github-<slug>:org/repo.git` when the project
-  has a deploy key; otherwise unchanged.
+  Any github.com URL shape (`git@github.com:org/repo`, `https://`, `ssh://`,
+  with or without `.git`), or a URL already carrying any `github-<name>`
+  alias, becomes `git@github-<slug>:org/repo.git` when the project has a
+  deploy key; otherwise it is unchanged.
   """
   def repo_url_with_alias(repo_url, _slug, false), do: repo_url
 
   def repo_url_with_alias(repo_url, slug, true) do
-    Regex.replace(~r/\Agit@github(?:\.com|-[A-Za-z0-9_.-]+):/, repo_url, "git@github-#{slug}:")
+    case Regex.run(@github_repo, repo_url) do
+      # B-5: every GitHub shape goes straight to the alias, with .git, so the
+      # project's own clone never relies on the global prefix rewrites.
+      [_, org, repo] ->
+        "git@github-#{slug}:#{org}/#{repo}.git"
+
+      _ ->
+        Regex.replace(
+          ~r/\Agit@github(?:\.com|-[A-Za-z0-9_.-]+):/,
+          repo_url,
+          "git@github-#{slug}:"
+        )
+    end
   end
 
   # Every target repo builds under the Erlang/Elixir/Node ITS `.tool-versions`
@@ -3148,19 +3161,26 @@ defmodule BuildAgent.BuildPipeline do
   can never be *granted* read on a shared dep like `ops_center_runtime`. The
   dedicated `deploy_key_ops_center_runtime` already holds that read — the URL just
   has to reach it.
+
+  B-5: every rule ends in `.git`. git matches `insteadOf` by prefix with no
+  end anchor, so a bare `https://github.com/org/web` would also send
+  `https://github.com/org/webapp.git` to `web`'s key, where GitHub refuses it.
+  mix's `github:` option always resolves to the `.git` form. A private `git:`
+  dep has to be spelled with `.git` to reach its deploy key. The project's
+  own clone does not use these rules (`clone_url/2` writes the alias URL).
   """
   def git_insteadof_config(_names, nil), do: ""
 
   def git_insteadof_config(names, org) do
     Enum.map_join(names, fn name ->
-      alias_url = "git@github-#{name}:#{org}/#{name}"
+      alias_url = "git@github-#{name}:#{org}/#{name}.git"
 
       rewrites =
         Enum.map_join(
           [
-            "https://github.com/#{org}/#{name}",
-            "git@github.com:#{org}/#{name}",
-            "ssh://git@github.com/#{org}/#{name}"
+            "https://github.com/#{org}/#{name}.git",
+            "git@github.com:#{org}/#{name}.git",
+            "ssh://git@github.com/#{org}/#{name}.git"
           ],
           fn from -> "\tinsteadOf = #{from}\n" end
         )
