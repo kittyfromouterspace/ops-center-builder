@@ -181,7 +181,7 @@ defmodule BuildAgent.CronFileTest do
       assert msg =~ "duplicate"
     end
 
-    test "a job needs exactly one kind, and only kinds this version runs" do
+    test "a job needs exactly one kind" do
       no_kind = """
       jobs:
         - name: tick
@@ -190,17 +190,19 @@ defmodule BuildAgent.CronFileTest do
 
       assert {:error, msg} = CronFile.parse(no_kind)
       assert msg =~ "http"
+      assert msg =~ "command"
+      assert msg =~ "checkin"
 
-      unsupported = """
+      two = """
       jobs:
         - name: tick
           schedule: "* * * * *"
+          http: { path: /tick }
           command: [php, artisan, schedule:run]
       """
 
-      assert {:error, msg} = CronFile.parse(unsupported)
-      assert msg =~ "command"
-      assert msg =~ "not supported"
+      assert {:error, msg} = CronFile.parse(two)
+      assert msg =~ "exactly one"
     end
 
     test "bad names, paths, methods, secret env names and headers are refused" do
@@ -256,6 +258,165 @@ defmodule BuildAgent.CronFileTest do
       assert msg =~ "YAML"
       assert {:error, _} = CronFile.parse("- just\n- a list\n")
       assert {:error, _} = CronFile.parse("jobs: nope\n")
+    end
+  end
+
+  describe "B-55: command and check-in crons" do
+    test "a command cron ships its argv, a default-free timeout and alert_on_skip" do
+      yaml = """
+      jobs:
+        - name: scheduler
+          schedule: "* * * * *"
+          command: [php, artisan, "schedule:run"]
+          timeout: 10m
+          overlap: skip
+          alert_on_skip: false
+      """
+
+      assert {:ok, %{"jobs" => [job]}} = CronFile.parse(yaml)
+
+      assert job == %{
+               "name" => "scheduler",
+               "schedule" => "* * * * *",
+               "timezone" => "Etc/UTC",
+               "kind" => "command",
+               "command" => ["php", "artisan", "schedule:run"],
+               "timeout_s" => 600,
+               "overlap" => "skip",
+               "alert_on_skip" => false
+             }
+    end
+
+    test "a check-in cron ships its grace" do
+      yaml = """
+      jobs:
+        - name: nightly-export
+          schedule: "0 3 * * *"
+          checkin: { grace: 30m }
+        - name: hourly-sync
+          schedule: "@hourly"
+          checkin: {}
+      """
+
+      assert {:ok, %{"jobs" => [a, b]}} = CronFile.parse(yaml)
+      assert %{"kind" => "checkin", "grace_s" => 1800} = a
+      refute Map.has_key?(a, "path")
+      refute Map.has_key?(a, "method")
+
+      assert b == %{
+               "name" => "hourly-sync",
+               "schedule" => "@hourly",
+               "timezone" => "Etc/UTC",
+               "kind" => "checkin"
+             }
+    end
+
+    test "an explicit kind must agree with the block" do
+      ok = """
+      jobs:
+        - name: a
+          schedule: "@daily"
+          kind: http
+          http: { path: /a }
+      """
+
+      assert {:ok, %{"jobs" => [%{"kind" => "http"}]}} = CronFile.parse(ok)
+
+      bad = """
+      jobs:
+        - name: a
+          schedule: "@daily"
+          kind: checkin
+          http: { path: /a }
+      """
+
+      assert {:error, msg} = CronFile.parse(bad)
+      assert msg =~ "kind"
+    end
+
+    test "a command is an argv list, never a shell string" do
+      for {cmd, why} <- [
+            {~s("php artisan schedule:run"), "list"},
+            {"[]", "list"},
+            {"[php, 5]", "string"},
+            {~s([sh, -c, "echo 'x'"]), "single quote"},
+            {"[" <> Enum.map_join(1..33, ", ", &"a#{&1}") <> "]", "list"}
+          ] do
+        yaml = """
+        jobs:
+          - name: c
+            schedule: "@daily"
+            command: #{cmd}
+        """
+
+        assert {:error, msg} = CronFile.parse(yaml), cmd
+        assert msg =~ why, "#{cmd}: #{msg}"
+      end
+    end
+
+    test "http-only keys are refused on other kinds, and grace/timeout where they mean nothing" do
+      for {kind_line, extra} <- [
+            {"command: [true]", "secret_env: CRON_SECRET"},
+            {"command: [true]", "public: true"},
+            {"command: [true]", "auth_header: x-token"},
+            {"checkin: {}", "timeout: 60s"},
+            {"checkin: {}", "retry: true"},
+            {"checkin: {}", "public: true"}
+          ] do
+        yaml = """
+        jobs:
+          - name: k
+            schedule: "@daily"
+            #{kind_line}
+            #{extra}
+        """
+
+        assert {:error, msg} = CronFile.parse(yaml), "#{kind_line} + #{extra}"
+        assert msg =~ "not for", msg
+      end
+
+      bad_grace = """
+      jobs:
+        - name: k
+          schedule: "@daily"
+          checkin: { grace: 30s }
+      """
+
+      assert {:error, msg} = CronFile.parse(bad_grace)
+      assert msg =~ "grace"
+
+      unknown = """
+      jobs:
+        - name: k
+          schedule: "@daily"
+          checkin: { token: abc }
+      """
+
+      assert {:error, msg} = CronFile.parse(unknown)
+      assert msg =~ "unknown key"
+    end
+
+    test "alert_on_skip must be a boolean, and is allowed on http crons too" do
+      ok = """
+      jobs:
+        - name: k
+          schedule: "@daily"
+          http: { path: /k }
+          alert_on_skip: false
+      """
+
+      assert {:ok, %{"jobs" => [%{"alert_on_skip" => false}]}} = CronFile.parse(ok)
+
+      bad = """
+      jobs:
+        - name: k
+          schedule: "@daily"
+          http: { path: /k }
+          alert_on_skip: "no"
+      """
+
+      assert {:error, msg} = CronFile.parse(bad)
+      assert msg =~ "alert_on_skip"
     end
   end
 
