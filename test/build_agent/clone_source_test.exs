@@ -18,7 +18,7 @@ defmodule BuildAgent.CloneSourceTest do
 
     %{
       opts: [ssh_dir: Path.join(dir, "ssh"), gitconfig: Path.join(dir, "gitconfig")],
-      build: %{repo_url: "git@github.com:acme/webapp.git", project_slug: "space"}
+      build: %{repo_url: "git@github.com:acme/webapp.git", project_slug: "webapp"}
     }
   end
 
@@ -34,7 +34,7 @@ defmodule BuildAgent.CloneSourceTest do
   end
 
   test "a token without a deploy key clones over https with a header scoped to that repo", ctx do
-    {url, env} = source(ctx, %{"GITHUB_TOKEN_SPACE" => @token})
+    {url, env} = source(ctx, %{"GITHUB_TOKEN_WEBAPP" => @token})
 
     assert url == "https://github.com/acme/webapp.git"
     refute url =~ @token
@@ -53,15 +53,15 @@ defmodule BuildAgent.CloneSourceTest do
           "https://github.com/acme/webapp",
           "git@github.com:acme/webapp"
         ] do
-      {url, _env} = source(ctx, %{"GITHUB_TOKEN_SPACE" => @token}, %{ctx.build | repo_url: repo})
+      {url, _env} = source(ctx, %{"GITHUB_TOKEN_WEBAPP" => @token}, %{ctx.build | repo_url: repo})
       assert url == "https://github.com/acme/webapp.git", repo
     end
   end
 
   test "the deploy key wins over a token", ctx do
-    {url, env} = source(ctx, %{"GITHUB_TOKEN_SPACE" => @token, "DEPLOY_KEY_SPACE" => @pem})
+    {url, env} = source(ctx, %{"GITHUB_TOKEN_WEBAPP" => @token, "DEPLOY_KEY_WEBAPP" => @pem})
 
-    assert url == "git@github-space:acme/webapp.git"
+    assert url == "git@github-webapp:acme/webapp.git"
     assert env == %{}
   end
 
@@ -70,7 +70,7 @@ defmodule BuildAgent.CloneSourceTest do
   end
 
   test "a blank token or another project's token is ignored", ctx do
-    assert source(ctx, %{"GITHUB_TOKEN_SPACE" => "  \n"}) ==
+    assert source(ctx, %{"GITHUB_TOKEN_WEBAPP" => "  \n"}) ==
              {"git@github.com:acme/webapp.git", %{}}
 
     assert source(ctx, %{"GITHUB_TOKEN_OTHER" => @token}) ==
@@ -86,7 +86,7 @@ defmodule BuildAgent.CloneSourceTest do
   end
 
   test "a token is trimmed", ctx do
-    {_url, env} = source(ctx, %{"GITHUB_TOKEN_SPACE" => @token <> "\n"})
+    {_url, env} = source(ctx, %{"GITHUB_TOKEN_WEBAPP" => @token <> "\n"})
 
     assert Map.values(config_pairs(env)) == [
              "Authorization: Basic " <> Base.encode64("x-access-token:" <> @token)
@@ -96,7 +96,7 @@ defmodule BuildAgent.CloneSourceTest do
   test "a non-GitHub repo never gets the token", ctx do
     build = %{ctx.build | repo_url: "git@gitlab.com:acme/webapp.git"}
 
-    assert source(ctx, %{"GITHUB_TOKEN_SPACE" => @token}, build) ==
+    assert source(ctx, %{"GITHUB_TOKEN_WEBAPP" => @token}, build) ==
              {"git@gitlab.com:acme/webapp.git", %{}}
   end
 end
