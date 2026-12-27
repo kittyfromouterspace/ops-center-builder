@@ -39,6 +39,69 @@ defmodule BuildAgent.ProfilesTest do
       assert File.read!(Path.join(staging(root), "index.html")) == "<h1>hi</h1>"
       refute File.exists?(Path.join(staging(root), "README.md"))
     end
+
+    # B-5432: a static site needs only its pages.
+    test "a tree without a start script gets the platform one, executable" do
+      root = tmp_tree([{"public/index.html", "<h1>hi</h1>"}])
+
+      assert :ok = Package.assemble(build(:static), root, staging(root))
+      script = Path.join(staging(root), "bin/demo")
+      assert File.read!(script) == File.read!(Package.static_start_script_path())
+      assert Bitwise.band(File.stat!(script).mode, 0o111) == 0o111
+    end
+
+    test "the start script takes the release name when there is one" do
+      root = tmp_tree([{"index.html", "<h1>hi</h1>"}])
+      build = Map.put(build(:static), :release_name, "site")
+
+      assert :ok = Package.assemble(build, root, staging(root))
+      assert File.exists?(Path.join(staging(root), "bin/site"))
+      refute File.exists?(Path.join(staging(root), "bin/demo"))
+    end
+
+    test "a repository's own start script is kept as it is" do
+      root = tmp_tree([{"public/index.html", "<h1>hi</h1>"}, {"public/bin/demo", "#!/bin/sh\nown\n"}])
+      File.chmod!(Path.join(root, "public/bin/demo"), 0o755)
+
+      assert :ok = Package.assemble(build(:static), root, staging(root))
+      assert File.read!(Path.join(staging(root), "bin/demo")) == "#!/bin/sh\nown\n"
+    end
+
+    test "the guest gets nginx and curl" do
+      assert Package.stack_packages(:static) == ["nginx", "curl"]
+    end
+  end
+
+  describe "the platform start script for static sites (B-5432)" do
+    setup do
+      %{script: File.read!(Package.static_start_script_path())}
+    end
+
+    test "is valid sh" do
+      assert {_, 0} = System.cmd("sh", ["-n", Package.static_start_script_path()])
+    end
+
+    test "serves /health and hides the start script and dot files", %{script: script} do
+      assert script =~ "location = /health"
+      assert script =~ "location ^~ /bin/ { return 404; }"
+      assert script =~ ~S"location ~ /\. { return 404; }"
+      assert script =~ "autoindex off;"
+      assert script =~ "pid /run/app.pid;"
+    end
+
+    test "reports to the control plane only after /health answers", %{script: script} do
+      assert script =~ "HEARTBEAT_ENDPOINT"
+      assert script =~ "Authorization: Bearer $HEARTBEAT_TOKEN"
+      {probe, _} = :binary.match(script, "/health\"")
+      {post, _} = :binary.match(script, "-X POST")
+      assert probe < post
+    end
+
+    test "stop ends the heartbeat loop and nginx", %{script: script} do
+      [_, stop] = String.split(script, "\n  stop)", parts: 2)
+      assert stop =~ "stop_heartbeat"
+      assert stop =~ "/run/app.pid"
+    end
   end
 
   describe "laravel" do
