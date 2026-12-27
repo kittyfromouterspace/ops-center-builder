@@ -60,7 +60,9 @@ defmodule BuildAgent.ProfilesTest do
     end
 
     test "a repository's own start script is kept as it is" do
-      root = tmp_tree([{"public/index.html", "<h1>hi</h1>"}, {"public/bin/demo", "#!/bin/sh\nown\n"}])
+      root =
+        tmp_tree([{"public/index.html", "<h1>hi</h1>"}, {"public/bin/demo", "#!/bin/sh\nown\n"}])
+
       File.chmod!(Path.join(root, "public/bin/demo"), 0o755)
 
       assert :ok = Package.assemble(build(:static), root, staging(root))

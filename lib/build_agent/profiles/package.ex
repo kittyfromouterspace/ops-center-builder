@@ -24,7 +24,9 @@ defmodule BuildAgent.Profiles.Package do
     * flask — source tree plus dependencies: `.venv` (uv path,
       shebangs rewritten to the guest path) or `_deps` (pip --target
       path). `__pycache__` never ships.
-    * static — `public/` when present, else the tree root.
+    * static — `public/` when present, else the tree root, plus the
+      platform start script at `bin/<release>` when the site ships none
+      (B-5432: nginx, `/health`, the in-VM heartbeat).
     * custom — whole tree minus `.git` (operator's contract).
   """
 
@@ -56,8 +58,36 @@ defmodule BuildAgent.Profiles.Package do
       :php_plain -> plain_php_tree(dir, staging)
       :nextjs -> nextjs_tree(build, dir, staging)
       :flask -> flask_tree(dir, staging)
-      :static -> Common.copy_tree!(Verify.static_source_dir(dir), staging, exclude_dirs: [".git"])
+      :static -> static_tree(build, dir, staging)
       _ -> Common.copy_tree!(dir, staging, exclude_dirs: [".git", "node_modules"])
+    end
+  end
+
+  defp static_tree(build, dir, staging) do
+    with :ok <- Common.copy_tree!(Verify.static_source_dir(dir), staging, exclude_dirs: [".git"]) do
+      ensure_static_start_script(build, staging)
+    end
+  end
+
+  @doc """
+  B-5432: the platform start script for static sites (nginx, `/health`, the
+  in-VM heartbeat), written to `bin/<release>` when the site ships no
+  executable start script of its own.
+  """
+  @spec static_start_script_path() :: Path.t()
+  def static_start_script_path,
+    do: Application.app_dir(:build_agent, "priv/static_site/start.sh")
+
+  defp ensure_static_start_script(build, staging) do
+    release = Map.get(build, :release_name) || build.project_slug
+    script = Path.join([staging, "bin", release])
+
+    if File.regular?(script) and Bitwise.band(File.stat!(script).mode, 0o111) != 0 do
+      :ok
+    else
+      File.mkdir_p!(Path.dirname(script))
+      File.cp!(static_start_script_path(), script)
+      File.chmod!(script, 0o755)
     end
   end
 
@@ -343,7 +373,7 @@ defmodule BuildAgent.Profiles.Package do
 
   def stack_packages(:nextjs, _), do: ~w(nodejs openssl)
   def stack_packages(:flask, _), do: ~w(python3)
-  def stack_packages(:static, _), do: ~w(python3)
+  def stack_packages(:static, _), do: ~w(nginx curl)
   def stack_packages(_stack, _), do: []
 
   defp php(prefix, suffixes), do: [prefix | Enum.map(suffixes, &"#{prefix}-#{&1}")]
