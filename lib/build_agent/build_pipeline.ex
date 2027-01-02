@@ -39,7 +39,7 @@ defmodule BuildAgent.BuildPipeline do
 
   # asdf tool versions used on the build VM (B-2384: keep in lockstep with
   # the forge's Provisioner defaults and ops_center's build VM pins).
-  @asdf_erlang_version "29.1.2"
+  @asdf_erlang_version "29.2"
   @asdf_elixir_version "1.20.5-otp-29"
   @asdf_nodejs_version "22.23.2"
 
